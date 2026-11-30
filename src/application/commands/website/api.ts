@@ -5,8 +5,9 @@ import type { OoRequestFailure } from "../shared/oo-request.ts";
 import { randomUUIDv7 } from "bun";
 import { z } from "zod";
 import { CliUserError } from "../../contracts/cli.ts";
-import { createRetryingFetcher } from "../../shared/retrying-fetcher.ts";
+import { createRetryingFetcher, sendOnce } from "../../shared/retrying-fetcher.ts";
 import { createInsufficientCreditError } from "../shared/billing.ts";
+import { formatDuration, isDigits } from "../shared/duration.ts";
 import { requestOo, requestOoResponse } from "../shared/oo-request.ts";
 
 export type WebsiteRequestContext = Pick<CliExecutionContext, "fetcher" | "logger" | "translator">;
@@ -132,7 +133,11 @@ function websitesApiOptions(target: WebsitesApiTarget, context: WebsiteRequestCo
             fetcher: request.retry === false
                 ? context.fetcher
                 : createRetryingFetcher({
-                        fetcher: context.fetcher,
+                        // Only this fetcher owns the retry budget for the request.
+                        fetcher: (input, init) => context.fetcher(input, {
+                            ...init,
+                            signal: sendOnce(init?.signal ? AbortSignal.any([init.signal]) : new AbortController().signal),
+                        }),
                         logger: context.logger,
                         retryableStatusCodes,
                     }),
@@ -181,6 +186,23 @@ function mapWebsitesApiError(failure: OoRequestFailure): CliUserError | undefine
     // billing link as every other balance failure of the CLI.
     if (parsed.code === "insufficient_balance") {
         return createInsufficientCreditError(details);
+    }
+
+    if (parsed.code === "deployment_limit_reached") {
+        const header = failure.response.headers.get("retry-after")?.trim() ?? "";
+        const retryAfterSeconds = Number(header);
+        const retryAt = new Date(Date.now() + retryAfterSeconds * 1_000).toJSON();
+
+        if (!isDigits(header) || !Number.isSafeInteger(retryAfterSeconds) || retryAfterSeconds <= 0 || retryAt === null) {
+            return new CliUserError("errors.websiteManaged.deploymentLimitReached", 1, { code: parsed.code }, { details });
+        }
+
+        return new CliUserError("errors.websiteManaged.deploymentLimitReachedWithRetry", 1, {
+            code: parsed.code,
+            duration: formatDuration(retryAfterSeconds * 1_000),
+            retryAfterSeconds,
+            retryAt,
+        }, { details: { ...details, retryAfterSeconds, retryAt } });
     }
 
     const key = serviceErrorKeys[parsed.code];

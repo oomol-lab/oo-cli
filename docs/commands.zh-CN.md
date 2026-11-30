@@ -2419,6 +2419,8 @@ oo website list --team my-team --json
 
 `deploy` 不需要网站 ID: 它从 `--project` 目录 (默认当前目录) 的 `sitelive-website.json` 读出网站, 确认属于所选团队后安装依赖、构建 Astro, 并作为一次新的发布上线。主机上有 `npm` 时用它安装依赖并构建, 没有时改用 `oo` 内置的 Bun 运行时; 两种情况都需要 `node`。被暂停的网站在构建开始前就会被拒绝。构建出的静态资源先计算哈希, 只把平台还没有的文件直接上传到 Cloudflare; Worker 代码随发布请求提交。构建失败或发布被拒绝时继续使用当前线上版本, 被拒绝时会显示原因。再次运行 `deploy` 总是创建新的发布。文本输出为网站地址 (stdout), 网站有访问统计报表时另在 stderr 输出报表地址, `--json` 返回 `{website, deployment}`。
 
+发布次数按滚动 24 小时窗口计算。`deploy` 收到 HTTP 429（`deployment_limit_reached`）时直接退出，不会自动重试。如果服务端在 `Retry-After` 中给出正整数秒数，错误信息会显示等待时长和可重试时间，`--json` 的 `error.details` 会包含 `retryAfterSeconds` 和 UTC 时间戳 `retryAt`。未提供有效时长时，可运行 `oo website deployments` 查看最近的发布记录。
+
 网站包含 `id`、`team_id`、`name`、`status` (`draft`、`live`)、`hostname`、`url`、`active_deployment_id`、`custom_domain` (自定义域名或 `null`)、`analytics` (`{website_id, report_url}`, 首次发布上线并开通访问统计之前为 `null`)、`billing` (`{status, next_charge_at, suspended_at, grace_ends_at}`)、`created_at`、`updated_at`, 时间均为 Unix 毫秒。`create` (附带 `project_dir`)、`get`、`rollback`、`resume` 返回单个网站, `get` 的文本输出是名称, 随后是 ID、状态、地址、当前发布、自定义域名、访问统计报表地址、计费状态、创建与更新时间, `list` 返回 `{items: Website[]}`, 其文本输出会标出被暂停的网站。
 
 计费 `status` 为 `active` 或 `suspended`。正常的网站带有 `next_charge_at`, 即下一个月度周期的扣费时间。团队余额不够这次扣费时网站变为 `suspended`: 访客访问网站地址和自定义域名都得到 HTTP 402, `deploy`、`rollback`、`domain set` 被 `website_suspended` 拒绝, 同时给出 `suspended_at` 与 `grace_ends_at`。读取、`domain remove`、`delete` 和询盘接收不受影响。余额恢复后服务端会在大约 1 小时内自动恢复网站; `resume` 立即恢复并扣一个新周期 (没有可恢复的网站时返回 `website_not_suspended`, 团队仍付不起时返回余额不足错误)。到 `grace_ends_at` 仍处于暂停的网站会被永久删除。
@@ -2440,7 +2442,7 @@ oo website list --team my-team --json
 
 统计只有聚合数字, 没有逐个访客的数据。访客按浏览器计数, 同一个人用 2 台设备算 2 个。`top` 里的名字由访客的浏览器上报, 可以伪造, 只当数据看待。团队成员都可以运行 `analytics`。网站在首次发布后才有统计; 在那之前命令以 `analytics_not_ready` 失败, 统计暂时读不到时以 `analytics_unavailable` 失败。服务端以后新增的字段会原样出现在 `--json` 输出里。
 
-服务端错误会显示服务返回的信息和错误码, 例如 `deployment_limit_reached`; `--json` 的错误输出在 `error.details.serviceCode` 中给出错误码。`website_suspended`、`website_not_suspended`、`website_busy`、`manager_required`、`website_limit_reached`、`analytics_not_ready`、`analytics_unavailable` 不显示服务端信息, 改为说明下一步该怎么做。`insufficient_balance` 按 CLI 统一的余额不足错误报告 (退出码 `3`, `billing.insufficientCredit`), 并在 details 中带上 `serviceCode`。
+多数服务端错误会显示服务返回的信息和错误码。`--json` 的错误输出在 `error.details.serviceCode` 中给出错误码。`deployment_limit_reached`、`website_suspended`、`website_not_suspended`、`website_busy`、`manager_required`、`website_limit_reached`、`analytics_not_ready`、`analytics_unavailable` 不显示服务端信息, 改为说明下一步该怎么做。`insufficient_balance` 按 CLI 统一的余额不足错误报告 (退出码 `3`, `billing.insufficientCredit`), 并在 details 中带上 `serviceCode`。
 
 ### `oo website upload <filePath>`
 

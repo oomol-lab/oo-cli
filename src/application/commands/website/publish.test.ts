@@ -5,10 +5,11 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { createLogCapture, toRequest } from "../../../../__tests__/helpers.ts";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { createCliSandbox, createLogCapture, toRequest, writeAuthFile } from "../../../../__tests__/helpers.ts";
 import { createTranslator } from "../../../i18n/translator.ts";
 import { CliUserError } from "../../contracts/cli.ts";
+import * as websiteBuild from "./build.ts";
 import { deployText, publishWebsiteBuild } from "./publish.ts";
 
 const apiBase = "https://websites-api.oomol.com";
@@ -170,6 +171,47 @@ describe("publishWebsiteBuild", () => {
         expect((error as CliUserError).params).toEqual({ message: "Uncaught SyntaxError in entry.js" });
         expect((error as CliUserError).details).toEqual({ httpStatus: 422, serviceCode: "deployment_rejected" });
     });
+
+    test("reports the rolling quota and retry time on the first 429 in text and JSON", async () => {
+        using _now = spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 1));
+        const retryAt = "2026-01-01T00:54:00.000Z";
+        for (const json of [false, true]) {
+            const { keys, stderr } = await runDeployment(assetsDir, () => quotaResponse("3240"), json ? ["--json"] : []);
+            expect(keys).toHaveLength(1);
+            const message = json ? JSON.parse(stderr).error.message : stderr;
+            expect(message).toContain("rolling 24-hour window");
+            expect(message).toContain("deployment_limit_reached");
+            expect(message).toContain("54m");
+            expect(message).toContain("3240 seconds");
+            expect(message).toContain(retryAt);
+            if (json) {
+                expect(JSON.parse(stderr).error.details).toEqual({
+                    httpStatus: 429,
+                    serviceCode: "deployment_limit_reached",
+                    retryAfterSeconds: 3240,
+                    retryAt,
+                });
+            }
+        }
+    });
+
+    test("points to deployment history when Retry-After is missing or invalid", async () => {
+        for (const header of [undefined, "0", "1.5", "1e3", "999999999999999"]) {
+            const { keys, stderr } = await runDeployment(assetsDir, () => quotaResponse(header), ["--json"]);
+            expect(keys).toHaveLength(1);
+            const { message, details } = JSON.parse(stderr).error;
+            expect(message).toContain("rolling 24-hour window");
+            expect(message).toContain("oo website deployments");
+            expect(details).toEqual({ httpStatus: 429, serviceCode: "deployment_limit_reached" });
+        }
+    });
+
+    test("retries a gateway failure twice with the original deployment key", async () => {
+        const { keys } = await runDeployment(assetsDir, () => new Response(null, { status: 502 }));
+        expect(keys).toHaveLength(3);
+        expect(keys[0]).toBeTruthy();
+        expect(new Set(keys).size).toBe(1);
+    });
 });
 
 describe("deployText", () => {
@@ -197,4 +239,36 @@ function createContext(handle: (request: Request) => Promise<Response>) {
         logger: createLogCapture().logger,
         translator: createTranslator("en"),
     };
+}
+
+async function runDeployment(assetsDir: string, response: () => Response, args: string[] = []) {
+    const sandbox = await createCliSandbox();
+    try {
+        await writeAuthFile(sandbox);
+        await Bun.write(join(sandbox.cwd, "sitelive-website.json"), JSON.stringify({ website_id: websiteId, team_id: website.team_id }));
+        using _build = spyOn(websiteBuild, "buildWebsite").mockResolvedValue({ assetsDir, worker });
+        const keys: (string | null)[] = [];
+        const result = await sandbox.run(["website", "deploy", "--team", website.team_id, ...args], {
+            fetcher: (input, init) => {
+                const request = toRequest(input, init);
+                if (request.method === "GET" && request.url === `${apiBase}/v1/websites/${websiteId}`) {
+                    return Promise.resolve(Response.json({ website }));
+                }
+                expect(request.method).toBe("POST");
+                expect(request.url).toBe(`${apiBase}/v1/websites/${websiteId}/deployments`);
+                keys.push(request.headers.get("Idempotency-Key"));
+                return Promise.resolve(response());
+            },
+        });
+        expect(result.exitCode).toBe(1);
+        return { keys, stderr: result.stderr };
+    }
+    finally { await sandbox.cleanup(); }
+}
+
+function quotaResponse(retryAfter?: string) {
+    return Response.json({ code: "deployment_limit_reached", message: "Limit reached" }, {
+        status: 429,
+        headers: retryAfter === undefined ? undefined : { "Retry-After": retryAfter },
+    });
 }
