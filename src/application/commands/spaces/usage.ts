@@ -4,10 +4,10 @@ import type { SpaceQuota, SpaceUsageRecord } from "./api.ts";
 import { z } from "zod";
 import { CliUserError } from "../../contracts/cli.ts";
 import { createWriterColors } from "../../terminal-colors.ts";
+import { isDigits } from "../shared/duration.ts";
 import { formatFileSize } from "../shared/file-size.ts";
 import { formatTextTable } from "../shared/text-table.ts";
 import { createSpacesClient, listUsage } from "./api.ts";
-import { isDigits } from "./duration.ts";
 import { formatTime, orDash, spaceArgument, spaceInput, teamOptions } from "./shared.ts";
 
 // Daily usage snapshots of a space, one per UTC day. For a space on Convex the
