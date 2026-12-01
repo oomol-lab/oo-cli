@@ -94,6 +94,9 @@ hostname、IP 地址、真实 OOMOL 账号 ID 或账号名。Telemetry 控制方
 ## 链接
 
 - [OOMOL Console — Connections](https://console.oomol.com/connections)
+- [OpenConnector 开源连接器网关](https://github.com/oomol-lab/open-connector)
+- [Leina 中国站 — 基于 OpenConnector 与 oo CLI 的开箱即用 AI 员工](https://leinabot.com/open-source/?utm_source=github&utm_medium=referral&utm_campaign=oo_cli_readme)
+- [Leina 国际站 (leina.ai)](https://leina.ai/open-source/?utm_source=github&utm_medium=referral&utm_campaign=oo_cli_readme)
 - [命令参考](./docs/commands.zh-CN.md)
 - [自部署 Connector 接入指南](./docs/self-hosted-connector.zh-CN.md)
 - [Contributing](./CONTRIBUTING.md)
