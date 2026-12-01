@@ -103,6 +103,9 @@ documented in [PRIVACY.md](./PRIVACY.md).
 ## Links
 
 - [OOMOL Console — Connections](https://console.oomol.com/connections)
+- [OpenConnector (open-source connector gateway)](https://github.com/oomol-lab/open-connector)
+- [Leina — Ready-to-use AI agent built on OpenConnector & oo CLI](https://leina.ai/open-source/?utm_source=github&utm_medium=referral&utm_campaign=oo_cli_readme)
+- [Leina China site (leinabot.com)](https://leinabot.com/open-source/?utm_source=github&utm_medium=referral&utm_campaign=oo_cli_readme)
 - [Command reference](./docs/commands.md)
 - [Self-hosted connector integration](./docs/self-hosted-connector.md)
 - [Contributing](./CONTRIBUTING.md)
