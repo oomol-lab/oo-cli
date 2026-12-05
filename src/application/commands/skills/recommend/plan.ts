@@ -12,6 +12,7 @@ import {
 } from "../../../schemas/settings.ts";
 import { compareSemver } from "../../../semver.ts";
 import { mapWithConcurrency } from "../../../shared/concurrency.ts";
+import { readEnvBoolean } from "../../../shared/env-boolean.ts";
 import { bucketTelemetryCount } from "../../../telemetry/buckets.ts";
 import { writeLine } from "../../shared/output.ts";
 import {
@@ -37,6 +38,7 @@ const packageExistenceConcurrency = 3;
 const recommendationCooldownCacheId = "skills-recommend-cooldown";
 const recommendationCooldownTtlMs = 4 * 60 * 60 * 1000;
 const recommendationCooldownMaxEntries = 256;
+const skillsRecommendDisabledEnvName = "OO_SKILLS_RECOMMEND_DISABLED";
 
 interface RecommendationPlan extends RecommendationPartition {
     muted: boolean;
@@ -84,9 +86,16 @@ export const skillsRecommendPlanCommand: CliCommandDefinition<SkillsRecommendPla
                 .filter(service => service.length > 0)
                 .map(deriveSkillPackageName),
         )];
-        const settings = await context.settingsStore.read();
-        const dismissed = new Set(getDismissedSkillRecommendations(settings));
-        const muted = isSkillRecommendationsMuted(settings);
+        const disabledByEnv = readEnvBoolean(
+            context.env[skillsRecommendDisabledEnvName],
+        ) === true;
+        const settings = disabledByEnv
+            ? undefined
+            : await context.settingsStore.read();
+        const dismissed = new Set(
+            settings === undefined ? [] : getDismissedSkillRecommendations(settings),
+        );
+        const muted = settings === undefined || isSkillRecommendationsMuted(settings);
 
         const resolvedPlan: RecommendationPlan = muted
             ? {

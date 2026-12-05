@@ -567,4 +567,146 @@ describe("skills recommend plan CLI", () => {
             await sandbox.cleanup();
         }
     });
+
+    test("--json short-circuits to muted skips when OO_SKILLS_RECOMMEND_DISABLED is truthy", async () => {
+        for (const value of ["1", "true"]) {
+            const sandbox = await createCliSandbox();
+
+            try {
+                await writeAuthFile(sandbox);
+                await seedRegistrySkill({
+                    sandbox,
+                    skillName: "notion",
+                    packageName: "oo-notion",
+                    version: "1.0.0",
+                });
+
+                sandbox.env.OO_SKILLS_RECOMMEND_DISABLED = value;
+                const disabledResult = await sandbox.run(
+                    ["skills", "recommend", "plan", "notion", "--json"],
+                    { fetcher: throwingFetcher },
+                );
+
+                expect(disabledResult.exitCode).toBe(0);
+                const disabledPlan = JSON.parse(disabledResult.stdout) as Record<string, unknown>;
+
+                expect(disabledPlan.muted).toBe(true);
+                expect(disabledPlan.recommendations).toEqual([]);
+                expect(disabledPlan.skipped).toEqual([
+                    { packageName: "oo-notion", reason: "muted" },
+                ]);
+
+                // The env override must neither persist muted settings nor stamp
+                // the session cooldown, so clearing it surfaces suggestions normally.
+                delete sandbox.env.OO_SKILLS_RECOMMEND_DISABLED;
+                const enabledResult = await sandbox.run(
+                    ["skills", "recommend", "plan", "notion", "--json"],
+                    {
+                        fetcher: async (input, init) => {
+                            const request = toRequest(input, init);
+
+                            if (request.url.includes("package-info/oo-notion")) {
+                                return packageInfoResponse("oo-notion", "2.0.0", "notion");
+                            }
+                            throw new Error(`Unexpected request: ${request.url}`);
+                        },
+                    },
+                );
+
+                expect(enabledResult.exitCode).toBe(0);
+                const enabledPlan = JSON.parse(enabledResult.stdout) as Record<string, unknown>;
+
+                expect(enabledPlan.muted).toBe(false);
+                expect(enabledPlan.recommendations).toEqual([
+                    {
+                        packageName: "oo-notion",
+                        action: "update",
+                        currentVersion: "1.0.0",
+                        latestVersion: "2.0.0",
+                    },
+                ]);
+                expect(enabledPlan.skipped).toEqual([]);
+            }
+            finally {
+                await sandbox.cleanup();
+            }
+        }
+    });
+
+    test("--force does not override OO_SKILLS_RECOMMEND_DISABLED", async () => {
+        const sandbox = await createCliSandbox();
+
+        try {
+            sandbox.env.OO_SKILLS_RECOMMEND_DISABLED = "1";
+            const result = await sandbox.run(
+                ["skills", "recommend", "plan", "gmail", "--force", "--json"],
+                { fetcher: throwingFetcher },
+            );
+
+            expect(result.exitCode).toBe(0);
+            const plan = JSON.parse(result.stdout) as Record<string, unknown>;
+
+            expect(plan.muted).toBe(true);
+            expect(plan.recommendations).toEqual([]);
+            expect(plan.skipped).toEqual([
+                { packageName: "oo-gmail", reason: "muted" },
+            ]);
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("text output reports muted when OO_SKILLS_RECOMMEND_DISABLED is truthy", async () => {
+        const sandbox = await createCliSandbox();
+
+        try {
+            sandbox.env.OO_SKILLS_RECOMMEND_DISABLED = "yes";
+            const result = await sandbox.run(
+                ["skills", "recommend", "plan", "gmail"],
+                { fetcher: throwingFetcher },
+            );
+
+            expect(result.exitCode).toBe(0);
+            expect(result.stdout.trim()).toBe("Skill suggestions are muted.");
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("--json still recommends when OO_SKILLS_RECOMMEND_DISABLED is falsy", async () => {
+        for (const value of ["0", "false"]) {
+            const sandbox = await createCliSandbox();
+
+            try {
+                sandbox.env.OO_SKILLS_RECOMMEND_DISABLED = value;
+                const result = await sandbox.run(
+                    ["skills", "recommend", "plan", "gmail", "--json"],
+                    {
+                        fetcher: async (input, init) => {
+                            const request = toRequest(input, init);
+
+                            if (request.url.includes("package-info/oo-gmail")) {
+                                return packageInfoResponse("oo-gmail", "1.0.0", "gmail");
+                            }
+                            throw new Error(`Unexpected request: ${request.url}`);
+                        },
+                    },
+                );
+
+                expect(result.exitCode).toBe(0);
+                const plan = JSON.parse(result.stdout) as Record<string, unknown>;
+
+                expect(plan.muted).toBe(false);
+                expect(plan.recommendations).toEqual([
+                    { packageName: "oo-gmail", action: "install" },
+                ]);
+                expect(plan.skipped).toEqual([]);
+            }
+            finally {
+                await sandbox.cleanup();
+            }
+        }
+    });
 });

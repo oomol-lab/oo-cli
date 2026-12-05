@@ -118,6 +118,11 @@ use. Truthy values are `1`, `true`, `yes`, or `on` (case-insensitive).
   synchronization, so the CLI writes no skill files into agent home directories
   such as `~/.agents` or `~/.claude`. To stop bundled skills from being
   installed persistently, use `oo config set skills.bundled.auto_sync false`.
+- `OO_SKILLS_RECOMMEND_DISABLED`: A truthy value (`1`, `true`, `yes`, `on`,
+  case-insensitive) disables `oo skills recommend plan`, returning `muted: true`
+  with no recommendations and no registry lookups without modifying saved
+  settings. To silence skill suggestions persistently, use
+  `oo skills recommend mute --all`.
 - `OO_NO_SELF_UPDATE`: A truthy value disables `oo update`, `oo install`, and
   `oo check-update` and forces self-update PATH modification off.
 
@@ -2516,7 +2521,11 @@ suggest installing or updating and which to skip.
   locally; for `update` when an installed package has a newer published version;
   and skipped when it is already current, not published, previously dismissed,
   or globally muted. When suggestions are globally muted, the plan returns
-  `muted: true` with no recommendations.
+  `muted: true` with no recommendations. Setting `OO_SKILLS_RECOMMEND_DISABLED`
+  to a truthy value (`1`, `true`, `yes`, `on`, case-insensitive) forces the same
+  muted result (`muted: true`, no recommendations, no registry requests, no
+  session cooldown write, and not bypassed by `--force`) without changing saved
+  settings.
 - Session cooldown: once a suggestion is surfaced, the same suggestion is
   suppressed on later runs for a short window so a repeated wrap-up does not
   re-surface it every time. A suppressed suggestion is returned under `skipped`
