@@ -95,6 +95,10 @@ CLI 读取以下环境变量以支持内置和自动化场景。真值为 `1`、
 - `OO_SKILLS_SYNC_DISABLED`：设为真值会禁用启动时的 managed skill 同步，
   使 CLI 不会向 `~/.agents`、`~/.claude` 等代理主目录写入任何 skill 文件。
   如需持久地停止安装内置 skill，请使用 `oo config set skills.bundled.auto_sync false`。
+- `OO_SKILLS_RECOMMEND_DISABLED`：设为真值（`1`、`true`、`yes`、`on`，不区分大小写）
+  会禁用 `oo skills recommend plan`，在不修改已保存设置的前提下直接返回
+  `muted: true`、空推荐列表且不发起 registry 查询。如需持久静音推荐，
+  请使用 `oo skills recommend mute --all`。
 - `OO_NO_SELF_UPDATE`：设为真值会禁用 `oo update`、`oo install` 和
   `oo check-update`，并强制关闭 self-update 的 PATH 改写。
 
@@ -2087,7 +2091,10 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   抑制的推荐（见下文）。
 - 行为：每个推导出的 `oo-<service>` 包都会向 registry 确认。包已发布但本地未安装时推荐
   `install`；已安装且有更新的已发布版本时推荐 `update`；当包已是最新、未发布、此前被忽略
-  或被全局静音时跳过。当推荐被全局静音时，计划返回 `muted: true` 且无推荐项。
+  或被全局静音时跳过。当推荐被全局静音时，计划返回 `muted: true` 且无推荐项。将环境变量
+  `OO_SKILLS_RECOMMEND_DISABLED` 设为真值（`1`、`true`、`yes`、`on`，不区分大小写）会
+  在不修改已保存设置的情况下强制进入相同的静音状态（返回 `muted: true`、空推荐列表、
+  不请求 registry、不写入会话冷却，且 `--force` 不会绕过该禁用）。
 - 会话冷却：某条推荐被展示后，在一个较短的时间窗内，后续运行会抑制同一条推荐，从而避免重复的
   wrap-up 每次都再次展示它。被抑制的推荐会以 `recently-suggested` 原因出现在 `skipped` 中，
   而不是 `recommendations`。冷却按单条推荐计算：切换到不同的 service，或推荐内容发生变化
