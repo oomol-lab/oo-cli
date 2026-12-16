@@ -5,8 +5,28 @@ import { createTranslator } from "../../../i18n/translator.ts";
 import {
     normalizeFileUploadDownloadUrl,
     normalizeFileUploadDownloadUrlForDisplay,
+    parseFileUploadRegion,
     uploadFileParts,
 } from "./shared.ts";
+
+describe("parseFileUploadRegion", () => {
+    test("returns undefined when region is omitted", () => {
+        expect(parseFileUploadRegion(undefined)).toBeUndefined();
+    });
+
+    test("normalizes supported upload regions", () => {
+        expect(parseFileUploadRegion("cn")).toBe("cn");
+        expect(parseFileUploadRegion("  CN ")).toBe("cn");
+        expect(parseFileUploadRegion("GLOBAL")).toBe("global");
+    });
+
+    test("rejects unsupported upload regions", () => {
+        expect(expectCliUserError(() => parseFileUploadRegion("eu"))).toMatchObject({
+            exitCode: 2,
+            key: "errors.fileUpload.invalidRegion",
+        });
+    });
+});
 
 describe("normalizeFileUploadDownloadUrl", () => {
     test("normalizes non-ASCII paths, spaces, and IDN hosts", () => {

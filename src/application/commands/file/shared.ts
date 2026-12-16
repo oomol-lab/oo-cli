@@ -19,6 +19,12 @@ import { teamIdentityHeaders } from "../team/identity.ts";
 export const fileUploadExpiresInMs = ((7 * 24 * 60 * 60) - 1) * 1000;
 export const maxFileUploadSizeBytes = 500 * 1024 * 1024;
 
+export type FileUploadRegion = "global" | "cn";
+
+export interface UploadLocalFileOptions {
+    region?: FileUploadRegion;
+}
+
 export interface FileUploadRecordView {
     downloadUrl: string;
     expiresAt: string;
@@ -107,6 +113,23 @@ export function parseFileStatus(
     });
 }
 
+export function parseFileUploadRegion(
+    value: string | undefined,
+): FileUploadRegion | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "global" || normalized === "cn") {
+        return normalized;
+    }
+
+    throw new CliUserError("errors.fileUpload.invalidRegion", 2, {
+        value,
+    });
+}
+
 export function serializeFileUploadRecord(
     record: FileUploadRecord,
     now: number,
@@ -162,6 +185,7 @@ export async function createMultipartFileUpload(
     fileName: string,
     fileSize: number,
     context: Pick<CliExecutionContext, "fetcher" | "logger" | "translator">,
+    options?: UploadLocalFileOptions,
 ): Promise<MultipartUploadSession> {
     const response = await requestFileUploadAction(
         "create-multipart-upload",
@@ -170,6 +194,7 @@ export async function createMultipartFileUpload(
         {
             fileSize,
             filename: fileName,
+            ...(options?.region ? { region: options.region } : {}),
         },
         multipartUploadResponseSchema,
         context,
@@ -188,6 +213,7 @@ export async function generatePresignedFileUploadPartUrls(
     identity: TeamIdentity | undefined,
     session: MultipartUploadSession,
     context: Pick<CliExecutionContext, "fetcher" | "logger" | "translator">,
+    options?: UploadLocalFileOptions,
 ): Promise<PresignedPartUrl[]> {
     const response = await requestFileUploadAction(
         "generate-presigned-urls",
@@ -199,6 +225,7 @@ export async function generatePresignedFileUploadPartUrls(
                 { length: session.totalParts },
                 (_, index) => index + 1,
             ),
+            ...(options?.region ? { region: options.region } : {}),
             uploadID: session.uploadID,
         },
         presignedPartUrlsResponseSchema,
@@ -262,6 +289,7 @@ export async function uploadLocalFile(
     account: Pick<AuthAccount, "apiKey" | "endpoint">,
     identity: TeamIdentity | undefined,
     context: Pick<CliExecutionContext, "fetcher" | "fileUploadStore" | "logger" | "translator">,
+    options?: UploadLocalFileOptions,
 ): Promise<FileUploadRecord> {
     const uploadSession = await createMultipartFileUpload(
         account,
@@ -269,12 +297,14 @@ export async function uploadLocalFile(
         sourceFile.fileName,
         sourceFile.fileSize,
         context,
+        options,
     );
     const presignedPartUrls = await generatePresignedFileUploadPartUrls(
         account,
         identity,
         uploadSession,
         context,
+        options,
     );
     const uploadedParts = await uploadFileParts(
         sourceFile.file,
@@ -288,6 +318,7 @@ export async function uploadLocalFile(
         uploadSession,
         uploadedParts,
         context,
+        options,
     );
     const uploadedAtMs = Date.now();
     const record: FileUploadRecord = {
@@ -310,6 +341,7 @@ export async function completeMultipartFileUpload(
     session: MultipartUploadSession,
     parts: readonly UploadedPart[],
     context: Pick<CliExecutionContext, "fetcher" | "logger" | "translator">,
+    options?: UploadLocalFileOptions,
 ): Promise<CompleteFileUploadResponse> {
     const response = await requestFileUploadAction(
         "complete-multipart-upload",
@@ -318,6 +350,7 @@ export async function completeMultipartFileUpload(
         {
             key: session.key,
             parts,
+            ...(options?.region ? { region: options.region } : {}),
             uploadID: session.uploadID,
         },
         completeFileUploadResponseSchema,

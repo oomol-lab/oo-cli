@@ -11,6 +11,7 @@ import {
 } from "../team/identity.ts";
 import {
     maxFileUploadSizeBytes,
+    parseFileUploadRegion,
     serializeFileUploadRecord,
     uploadLocalFile,
 } from "./shared.ts";
@@ -18,6 +19,7 @@ import { formatFileUploadRecordDetailsAsText } from "./text.ts";
 
 interface FileUploadInput {
     filePath: string;
+    region?: string;
     team?: string;
 }
 
@@ -33,13 +35,23 @@ export const fileUploadCommand: CliCommandDefinition<FileUploadInput> = {
             required: true,
         },
     ],
-    options: [teamOption("options.fileUploadTeam")],
+    options: [
+        teamOption("options.fileUploadTeam"),
+        {
+            name: "region",
+            longFlag: "--region",
+            valueName: "region",
+            descriptionKey: "options.fileUploadRegion",
+        },
+    ],
     output: "standard",
     inputSchema: z.object({
         filePath: z.string(),
+        region: z.string().optional(),
         ...teamIdentityInputShape,
     }),
     handler: async (input, context) => {
+        const region = parseFileUploadRegion(input.region);
         const { account } = await requireIdentity(context);
         const identity = await resolveAccountTeamIdentity(input, account, context);
         const sourceFile = await readUploadSourceFile(input.filePath, context.cwd, {
@@ -57,7 +69,9 @@ export const fileUploadCommand: CliCommandDefinition<FileUploadInput> = {
             rejected_too_large: false,
         });
 
-        const record = await uploadLocalFile(sourceFile, account, identity, context);
+        const record = await uploadLocalFile(sourceFile, account, identity, context, {
+            region,
+        });
         const view = serializeFileUploadRecord(record, record.uploadedAtMs, context.logger);
 
         context.output.emit(view, () => {
