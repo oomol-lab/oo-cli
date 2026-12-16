@@ -617,6 +617,107 @@ describe("file upload team identity", () => {
     });
 });
 
+describe("file upload region selection", () => {
+    test("forwards normalized --region cn across all multipart file-upload actions", async () => {
+        const sandbox = await createCliSandbox();
+        const localFilePath = join(sandbox.env.HOME!, "sample.txt");
+
+        try {
+            await writeAuthFile(sandbox);
+            await Bun.write(localFilePath, "hello world");
+
+            const { requests, result } = await runRecordedUpload(sandbox, [
+                "file",
+                "upload",
+                localFilePath,
+                "--region",
+                "CN",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+
+            const apiRequests = fileServiceRequests(requests);
+            expect(apiRequests).toHaveLength(3);
+            await expect(apiRequests[0]?.json()).resolves.toEqual({
+                fileSize: 11,
+                filename: "sample.txt",
+                region: "cn",
+            });
+            await expect(apiRequests[1]?.json()).resolves.toEqual({
+                key: "file-upload/user-1/file-1/sample.txt",
+                partNumbers: [1],
+                region: "cn",
+                uploadID: "upload-1",
+            });
+            await expect(apiRequests[2]?.json()).resolves.toEqual({
+                key: "file-upload/user-1/file-1/sample.txt",
+                parts: [
+                    {
+                        etag: "\"etag-1\"",
+                        partNumber: 1,
+                    },
+                ],
+                region: "cn",
+                uploadID: "upload-1",
+            });
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("omits region from file-upload requests when --region is not provided", async () => {
+        const sandbox = await createCliSandbox();
+        const localFilePath = join(sandbox.env.HOME!, "sample.txt");
+
+        try {
+            await writeAuthFile(sandbox);
+            await Bun.write(localFilePath, "hello world");
+
+            const { requests, result } = await runRecordedUpload(sandbox, [
+                "file",
+                "upload",
+                localFilePath,
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            for (const request of fileServiceRequests(requests)) {
+                const body = await request.json() as Record<string, unknown>;
+                expect(body).not.toHaveProperty("region");
+            }
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("rejects unsupported --region values before calling the file upload service", async () => {
+        const sandbox = await createCliSandbox();
+        const localFilePath = join(sandbox.env.HOME!, "sample.txt");
+
+        try {
+            await writeAuthFile(sandbox);
+            await Bun.write(localFilePath, "hello world");
+
+            const { requests, result } = await runRecordedUpload(sandbox, [
+                "file",
+                "upload",
+                localFilePath,
+                "--region",
+                "eu",
+            ]);
+
+            expect(result.exitCode).toBe(2);
+            expect(result.stdout).toBe("");
+            expect(result.stderr).toContain("Invalid region: eu. Use global or cn.");
+            expect(requests).toEqual([]);
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+});
+
 async function runRecordedUpload(
     sandbox: Awaited<ReturnType<typeof createCliSandbox>>,
     argv: readonly string[],

@@ -694,6 +694,8 @@ export const enMessages = {
         "The download request returned HTTP {status}.",
     "errors.fileList.invalidStatus":
         "Invalid status: {value}. Use active or expired.",
+    "errors.fileUpload.invalidRegion":
+        "Invalid region: {value}. Use global or cn.",
     "errors.fileUpload.invalidResponse":
         "The file upload service returned an unsupported response body.",
     "errors.fileUpload.pathNotFile":
@@ -1029,6 +1031,8 @@ export const enMessages = {
         "Run the action under the given team identity",
     "options.fileUploadTeam":
         "Upload the file under the given team identity",
+    "options.fileUploadRegion":
+        "Target upload storage region (global or cn)",
     "options.connectorLoginToken":
         "Runtime API token for the self-hosted connector (created on the server's /access page)",
     "options.connectorProxyBody":
@@ -2398,6 +2402,8 @@ export const zhMessages = {
         "下载请求返回了 HTTP {status}。",
     "errors.fileList.invalidStatus":
         "无效的 status：{value}。请使用 active 或 expired。",
+    "errors.fileUpload.invalidRegion":
+        "无效的上传区域：{value}。请使用 global 或 cn。",
     "errors.fileUpload.invalidResponse":
         "文件上传服务返回了不受支持的响应内容。",
     "errors.fileUpload.pathNotFile":
@@ -2728,6 +2734,8 @@ export const zhMessages = {
         "以指定团队身份运行该 action",
     "options.fileUploadTeam":
         "以指定团队身份上传该文件",
+    "options.fileUploadRegion":
+        "指定上传存储区域（global 或 cn）",
     "options.connectorLoginToken":
         "自部署 Connector 的 Runtime API 令牌（在服务的 /access 页面创建）",
     "options.connectorProxyBody":

@@ -50,6 +50,7 @@ Arguments:
 
 Options:
   --team <team>          Upload the file under the given team identity
+  --region <region>      Target upload storage region (global or cn)
   --format <format>      Specify output format (use json for structured output)
   --json                 Alias for --format=json
   --show-schema-version  Include schemaVersion in JSON output (no effect without

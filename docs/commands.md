@@ -2841,6 +2841,8 @@ Upload one file to the temporary file cache.
   is billed and metered under that team. When omitted, the team comes from
   `OO_TEAM_ID` / `OO_TEAM_NAME` when set, otherwise the active account's
   default team.
+- Options: `--region <region>` selects the target upload storage region.
+  Supported values: `global` (default), `cn`.
 - Notes: the team selection is sent only to the file service requests; the
   presigned part uploads go straight to storage without it.
 - Notes: the uploaded file expires after seven days and is deleted on the server.
