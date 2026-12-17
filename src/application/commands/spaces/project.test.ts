@@ -2,12 +2,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { createTemporaryDirectory, expectCliUserError, useTemporaryDirectoryCleanup } from "../../../../__tests__/helpers.ts";
-import { convexUrlEnv, inspectProject } from "./project.ts";
+import { inspectProject } from "./project.ts";
 
 const temporaryDirectories = useTemporaryDirectoryCleanup();
 
 describe("spaces project inspection", () => {
-    test("detects the convex backend and defaults the build command and output directory", async () => {
+    test("flags a leftover convex backend and defaults the build command and output directory", async () => {
         const root = await createProject({
             "convex/schema.ts": "",
             "package.json": JSON.stringify({ scripts: { build: "vite build" } }),
@@ -16,13 +16,13 @@ describe("spaces project inspection", () => {
         expect(await inspectProject(root, {})).toEqual({
             buildCommand: "bun run build",
             distDir: join(root, "dist"),
-            hasBackend: true,
+            hasConvexBackend: true,
             root,
             spaceBackend: null,
         });
     });
 
-    test("detects a platform-hosted backend next to, or instead of, a convex one", async () => {
+    test("detects a platform-hosted backend", async () => {
         const root = await createProject({
             "backend/index.ts": "export default {};",
             "backend/schema.ts": "export default { tables: {} };",
@@ -30,7 +30,7 @@ describe("spaces project inspection", () => {
         });
 
         expect(await inspectProject(root, {})).toMatchObject({
-            hasBackend: false,
+            hasConvexBackend: false,
             spaceBackend: {
                 entry: join(root, "backend", "index.ts"),
                 manifest: null,
@@ -48,7 +48,7 @@ describe("spaces project inspection", () => {
         expect(await inspectProject(root, { distDir: "out" })).toMatchObject({
             buildCommand: null,
             distDir: join(root, "out"),
-            hasBackend: false,
+            hasConvexBackend: false,
         });
     });
 
@@ -77,19 +77,6 @@ describe("spaces project inspection", () => {
             expect(error.key).toBe(item.key);
             expect(error.exitCode).toBe(2);
         }
-    });
-
-    test("sets the deployment URL under the common framework names plus an explicit one", () => {
-        const url = "https://x.convex.cloud";
-
-        expect(convexUrlEnv(url, "APP_CONVEX_URL")).toEqual({
-            APP_CONVEX_URL: url,
-            CONVEX_URL: url,
-            NEXT_PUBLIC_CONVEX_URL: url,
-            PUBLIC_CONVEX_URL: url,
-            VITE_CONVEX_URL: url,
-        });
-        expect(Object.keys(convexUrlEnv(url, undefined))).toHaveLength(4);
     });
 });
 

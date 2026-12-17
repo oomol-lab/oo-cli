@@ -160,8 +160,6 @@ describe("spaces runtime environment", () => {
     test("puts the runtime and the project's binaries first on PATH and keeps credentials out", () => {
         const env = createRuntimeEnv({
             base: {
-                CONVEX_DEPLOY_KEY: "prod:other|key",
-                CONVEX_DEPLOYMENT: "dev:other",
                 EMPTY: undefined,
                 HOME: "/home/x",
                 OO_API_KEY: "secret",
@@ -190,8 +188,6 @@ describe("spaces runtime environment", () => {
     test("matches variable names case-insensitively on Windows and writes the search path as PATH", () => {
         const env = createRuntimeEnv({
             base: {
-                Convex_Deploy_Key: "prod:other|key",
-                Convex_Deployment: "dev:other",
                 Oo_Api_Key: "secret",
                 Path: "C:\\Windows\\System32",
                 SystemRoot: "C:\\Windows",

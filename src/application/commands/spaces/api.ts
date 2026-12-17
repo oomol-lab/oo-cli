@@ -32,12 +32,6 @@ const spaceSchema = z.looseObject({
     url: z.string(),
     label: z.string(),
     building: z.boolean(),
-    convexDeploymentName: z.string().nullable(),
-    convexDeploymentUrl: z.string().nullable(),
-    // Where the backend of the space runs: `convex`, or `cloudflare` for a
-    // backend the platform hosts itself. A service that predates the field
-    // only has Convex spaces.
-    dataPlane: z.string().optional(),
     nextChargeAt: z.number().nullable(),
     suspendedAt: z.number().nullable(),
     graceUntil: z.number().nullable(),
@@ -76,16 +70,6 @@ export type SpaceArtifact = z.infer<typeof artifactSchema>;
 
 const accessSchema = z.looseObject({ visibility: z.enum(spaceVisibilities) });
 type SpaceAccess = z.infer<typeof accessSchema>;
-
-// The one-hour key `convex deploy` runs with. It only ever travels in memory
-// to the child process and is never printed.
-const deployCredentialsSchema = z.looseObject({
-    deploymentUrl: z.string(),
-    deploymentName: z.string(),
-    deployKey: z.string(),
-    expiresAt: z.number(),
-});
-type DeployCredentials = z.infer<typeof deployCredentialsSchema>;
 
 // Where the site archive of a deploy goes: a presigned object storage URL with
 // the headers that are signed into it. The URL is a credential. It only ever
@@ -139,7 +123,6 @@ const usageRecordSchema = z.looseObject({
     spaceId: z.string(),
     day: z.string(),
     sampledAt: z.number(),
-    seedStatus: z.string().nullable(),
     metrics: z.record(z.string(), z.looseObject({
         unit: z.string(),
         currentDay: z.number(),
@@ -152,7 +135,8 @@ const usagePageSchema = z.looseObject({
     from: z.string(),
     to: z.string(),
     items: z.array(usageRecordSchema),
-    // Only a space with a platform-hosted backend has quotas.
+    // `null` while the space is not initialized yet or its quotas cannot be
+    // read at the moment.
     quota: quotaSchema.nullish(),
 });
 type SpaceUsagePage = z.infer<typeof usagePageSchema>;
@@ -719,15 +703,6 @@ export async function revokeSessions(client: SpacesClient, space: string): Promi
         method: "POST",
         path: spacePath(space, "/access/revoke-sessions"),
         schema: z.looseObject({ ok: z.literal(true) }),
-    });
-}
-
-export async function issueDeployCredentials(client: SpacesClient, space: string): Promise<DeployCredentials> {
-    return await client.request({
-        body: {},
-        method: "POST",
-        path: spacePath(space, "/deploy-credentials"),
-        schema: deployCredentialsSchema,
     });
 }
 

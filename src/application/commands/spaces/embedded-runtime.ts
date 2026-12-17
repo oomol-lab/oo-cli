@@ -9,11 +9,11 @@ import { CliUserError } from "../../contracts/cli.ts";
 
 // The runtime a project is installed, built and deployed with. The compiled
 // CLI is itself a Bun: run with BUN_BE_BUN set, its executable behaves as
-// `bun`, so the host needs neither node, npm nor bun. Package scripts,
-// `#!/usr/bin/env node` executables and the processes the Convex CLI spawns
-// reach the same runtime through a temporary directory, put first on PATH,
-// that holds `bun` and `node` entries for the executable: symbolic links, or
-// on Windows `bun.exe` and `node.exe` files.
+// `bun`, so the host needs neither node, npm nor bun. Package scripts and
+// `#!/usr/bin/env node` executables reach the same runtime through a
+// temporary directory, put first on PATH, that holds `bun` and `node` entries
+// for the executable: symbolic links, or on Windows `bun.exe` and `node.exe`
+// files.
 
 export interface EmbeddedRuntime {
     execPath: string;
@@ -122,14 +122,9 @@ async function removeShimDir(shimDir: string): Promise<void> {
 }
 
 // The environment of every child process: the CLI's own credentials (`OO_*`)
-// stay out of project scripts, and so does a CONVEX_DEPLOY_KEY of the caller,
-// since install and build scripts need none and the backend push gets the one
-// issued for it. CONVEX_DEPLOYMENT is dropped because a dev deployment left in
-// the caller's environment must not redirect the deploy, which is selected by
-// the issued key alone. Windows variable names are
-// case-insensitive (the search path is usually spelled `Path`), so they are
-// compared in upper case there and the search path is written back as `PATH`.
-const droppedVariableNames = new Set(["CONVEX_DEPLOYMENT", "CONVEX_DEPLOY_KEY"]);
+// stay out of project scripts. Windows variable names are case-insensitive
+// (the search path is usually spelled `Path`), so they are compared in upper
+// case there and the search path is written back as `PATH`.
 
 export function createRuntimeEnv(input: {
     base: Record<string, string | undefined>;
@@ -144,7 +139,7 @@ export function createRuntimeEnv(input: {
     for (const [key, value] of Object.entries(input.base)) {
         const name = isWindows ? key.toUpperCase() : key;
 
-        if (value === undefined || name.startsWith("OO_") || droppedVariableNames.has(name)) {
+        if (value === undefined || name.startsWith("OO_")) {
             continue;
         }
 

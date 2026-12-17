@@ -10,17 +10,14 @@ import { formatFileSize } from "../shared/file-size.ts";
 import { formatTextTable } from "../shared/text-table.ts";
 import { createSpacesClient, getJob, getSpace, listArtifacts, listJobs, rollbackSpace, uploadSite } from "./api.ts";
 import { packDirectory, readZipFile } from "./pack.ts";
-import { deployProjectLocally, deploySpaceProjectLocally, inspectProject } from "./project.ts";
+import { deployProjectLocally, inspectProject } from "./project.ts";
 import { formatTime, orDash, spaceArgument, spaceInput, teamOptions, writeFields } from "./shared.ts";
 import { defaultWaitTimeoutMs, waitForJob } from "./wait.ts";
 
 // `deploy` has two inputs. By default it takes a project directory: it
-// installs the dependencies, deploys the backend, builds the front end and
-// uploads the built site. With `--dir` or `--zip` it only uploads a site that
-// is already built and leaves the backend alone.
-//
-// The space decides which backend a project deploy handles: `convex/` goes to
-// a space on Convex, `backend/` to a space whose backend the platform hosts.
+// installs the dependencies, deploys the backend in `backend/`, builds the
+// front end and uploads the built site. With `--dir` or `--zip` it only
+// uploads a site that is already built and leaves the backend alone.
 
 const schemaConfirmations = ["column_rename", "unique_index"] as const;
 
@@ -130,7 +127,6 @@ const deployInput = spaceInput.extend({
     dist: z.string().optional(),
     install: z.boolean().optional(),
     project: z.string().optional(),
-    urlEnv: z.string().optional(),
     zip: z.string().optional(),
 });
 type DeployInput = z.infer<typeof deployInput>;
@@ -185,49 +181,31 @@ async function deployProject(
         throw new CliUserError("errors.spaces.notReady", 1, { slug: space.slug, status: space.status });
     }
 
-    const hosted = space.dataPlane === "cloudflare";
-    let backendDeployId: string | null = null;
-
-    // A backend written for the other kind of space would silently stay
-    // undeployed, so the mismatch is reported instead.
-    if (hosted && project.hasBackend && project.spaceBackend === null) {
+    // A backend that ran on Convex would silently stay undeployed, so a
+    // project that still has one is refused instead.
+    if (project.hasConvexBackend && project.spaceBackend === null) {
         throw new CliUserError("errors.spaces.backendNeedsMigration", 1, { slug: space.slug });
     }
 
-    if (!hosted && !project.hasBackend && project.spaceBackend !== null) {
-        throw new CliUserError("errors.spaces.backendNeedsConvex", 1, { slug: space.slug });
-    }
+    // The site is packed before the backend is uploaded: a site that cannot
+    // be packed must not leave a new backend behind the old site.
+    const { backend, site: packed } = await deployProjectLocally({
+        client,
+        confirm: options.confirm,
+        install: input.install !== false,
+        note,
+        packSite: async () => {
+            const site = await packDirectory(project.distDir);
 
-    const packSite = async (): Promise<Awaited<ReturnType<typeof packDirectory>>> => {
-        const site = await packDirectory(project.distDir);
+            note(t("spaces.deploy.packed", { count: site.fileCount, size: formatFileSize(site.zip.byteLength) }));
 
-        note(t("spaces.deploy.packed", { count: site.fileCount, size: formatFileSize(site.zip.byteLength) }));
-
-        return site;
-    };
-    let packed: Awaited<ReturnType<typeof packSite>>;
-
-    if (hosted) {
-        // The site is packed before the backend is uploaded: a site that
-        // cannot be packed must not leave a new backend behind the old site.
-        const deployed = await deploySpaceProjectLocally({
-            client,
-            confirm: options.confirm,
-            install: input.install !== false,
-            note,
-            packSite,
-            project,
-            space,
-            timeoutMs,
-        }, context);
-
-        backendDeployId = deployed.backend?.id ?? null;
-        packed = deployed.site;
-    }
-    else {
-        await deployProjectLocally({ client, install: input.install !== false, note, project, space, urlEnv: input.urlEnv }, context);
-        packed = await packSite();
-    }
+            return site;
+        },
+        project,
+        space,
+        timeoutMs,
+    }, context);
+    const backendDeployId = backend?.id ?? null;
 
     note(t("spaces.deploy.uploading", { size: formatFileSize(packed.zip.byteLength), space: space.slug }));
 
@@ -235,9 +213,7 @@ async function deployProject(
 
     await finishJob({
         client,
-        extra: hosted
-            ? { backendDeployed: backendDeployId !== null, backendDeployId, convexDeploymentUrl: null }
-            : { backendDeployed: project.hasBackend, convexDeploymentUrl: space.convexDeploymentUrl },
+        extra: { backendDeployed: backendDeployId !== null, backendDeployId },
         job,
         kind: "deploy",
         note,
@@ -259,7 +235,6 @@ const deploy: CliCommandDefinition<DeployInput> = {
         { name: "project", longFlag: "--project", valueName: "directory", descriptionKey: "options.spaces.project" },
         { name: "build", longFlag: "--build", valueName: "command", descriptionKey: "options.spaces.build" },
         { name: "dist", longFlag: "--dist", valueName: "directory", descriptionKey: "options.spaces.dist" },
-        { name: "urlEnv", longFlag: "--url-env", valueName: "name", descriptionKey: "options.spaces.urlEnv" },
         { name: "install", longFlag: "--no-install", descriptionKey: "options.spaces.noInstall" },
         {
             name: "confirmSchema",
@@ -276,7 +251,6 @@ const deploy: CliCommandDefinition<DeployInput> = {
         const projectOptionUsed = input.project !== undefined
             || input.build !== undefined
             || input.dist !== undefined
-            || input.urlEnv !== undefined
             || input.confirmSchema !== undefined
             || input.install === false;
 
