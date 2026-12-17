@@ -1,5 +1,5 @@
 import type { CliExecutionContext } from "../../contracts/cli.ts";
-import type { BackendDeploy, Space, SpacesClient } from "./api.ts";
+import type { BackendDeploy, Space } from "./api.ts";
 import type { SpaceBackendSource } from "./backend-bundle.ts";
 
 import { readFile, stat } from "node:fs/promises";
@@ -7,30 +7,25 @@ import { join, resolve } from "node:path";
 import { CliUserError } from "../../contracts/cli.ts";
 import { isPathMissingError } from "../../shared/fs-errors.ts";
 import { formatFileSize } from "../shared/file-size.ts";
-import { deployBackendBundle, isLiveBackendDeploy, issueDeployCredentials, isSupersededBackendDeploy } from "./api.ts";
+import { deployBackendBundle, isLiveBackendDeploy, isSupersededBackendDeploy } from "./api.ts";
 import { buildBackendBundle, findSpaceBackend } from "./backend-bundle.ts";
 import { createEmbeddedRuntime, createRuntimeEnv, describeExit, runProcess } from "./embedded-runtime.ts";
 import { waitForBackendDeploy } from "./wait.ts";
 
 // A deployable project: a package.json project whose build writes a static
-// site, optionally with a backend. Where the backend lives follows the space:
-// `convex/` for a space on Convex, `backend/` for a space whose backend the
-// platform hosts itself.
+// site, optionally with a backend in `backend/` that the platform hosts.
 
 const defaultDistDir = "dist";
 const defaultBuildCommand = "bun run build";
-const convexDeployArgs = ["deploy", "--yes"] as const;
-// The names common frameworks read the deployment URL from during a build.
-const convexUrlEnvNames = ["VITE_CONVEX_URL", "CONVEX_URL", "NEXT_PUBLIC_CONVEX_URL", "PUBLIC_CONVEX_URL"] as const;
 
 export interface ProjectInfo {
     /** `null` skips the build; the site must then already be in `distDir`. */
     buildCommand: string | null;
     distDir: string;
-    /** The project has a `convex/` directory, which a Convex space deploys before the build. */
-    hasBackend: boolean;
+    /** The project has a `convex/` directory, left from a backend that ran on Convex. */
+    hasConvexBackend: boolean;
     root: string;
-    /** The backend in `backend/`, which a space with a platform-hosted backend deploys. */
+    /** The backend in `backend/`, which the platform hosts. */
     spaceBackend: SpaceBackendSource | null;
 }
 
@@ -103,114 +98,20 @@ export async function inspectProject(
     return {
         buildCommand,
         distDir,
-        hasBackend: await pathIs(join(root, "convex"), "directory"),
+        hasConvexBackend: await pathIs(join(root, "convex"), "directory"),
         root,
         spaceBackend: await findSpaceBackend(root),
     };
 }
 
-export function convexUrlEnv(url: string, extraName: string | undefined): Record<string, string> {
-    const names = extraName === undefined ? convexUrlEnvNames : [...convexUrlEnvNames, extraName];
-
-    return Object.fromEntries(names.map(name => [name, url]));
-}
-
-type ProjectDeployContext = Pick<CliExecutionContext, "env" | "execPath" | "stderr" | "translator">;
-
-// The local half of a project deploy: install dependencies, push the Convex
-// backend with the project's own `convex` package, then build the front end
-// with the deployment URL in the environment. The backend goes first because a
-// first deploy generates `convex/_generated`, which the front end build
-// imports; a failed build therefore leaves the new backend live, and deploying
-// again after the fix completes it. The deploy key reaches the child through
-// its environment only: it is never written to a file or printed.
-export async function deployProjectLocally(
-    options: {
-        client: SpacesClient;
-        install: boolean;
-        /** Receives one line of progress per step. */
-        note: (message: string) => void;
-        project: ProjectInfo;
-        space: Space;
-        urlEnv: string | undefined;
-    },
-    context: ProjectDeployContext,
-): Promise<void> {
-    const { client, note, project, space } = options;
-    const t = context.translator.t.bind(context.translator);
-    const deploymentUrl = space.convexDeploymentUrl;
-
-    if (deploymentUrl === null) {
-        throw new CliUserError("errors.spaces.notReady", 1, { slug: space.slug, status: space.status });
-    }
-
-    const runtime = await createEmbeddedRuntime(context.execPath);
-
-    try {
-        const run = { cwd: project.root, output: context.stderr };
-        const env = createRuntimeEnv({ base: context.env, projectRoot: project.root, shimDir: runtime.shimDir });
-
-        if (options.install) {
-            note(t("spaces.deploy.installing", { path: project.root }));
-
-            const installed = await runProcess(runtime.execPath, ["install"], { ...run, env });
-
-            if (installed.exitCode !== 0) {
-                throw new CliUserError("errors.spaces.installFailed", 1, { exit: describeExit(installed) });
-            }
-        }
-
-        if (project.hasBackend) {
-            const entry = join(project.root, "node_modules", "convex", "bin", "main.js");
-
-            if (!(await pathIs(entry, "file"))) {
-                throw new CliUserError("errors.spaces.convexNotInstalled", 1, { path: project.root });
-            }
-
-            const credentials = await issueDeployCredentials(client, space.id);
-
-            note(t("spaces.deploy.pushingBackend", { deployment: credentials.deploymentName }));
-
-            const deployed = await runProcess(runtime.execPath, [entry, ...convexDeployArgs], {
-                ...run,
-                env: { ...env, CONVEX_DEPLOY_KEY: credentials.deployKey },
-            });
-
-            if (deployed.exitCode !== 0) {
-                throw new CliUserError("errors.spaces.backendDeployFailed", 1, { exit: describeExit(deployed) });
-            }
-        }
-        else {
-            note(t("spaces.deploy.noBackend"));
-        }
-
-        if (project.buildCommand !== null) {
-            note(t("spaces.deploy.building", { command: project.buildCommand }));
-
-            const built = await runProcess(project.buildCommand, [], {
-                ...run,
-                env: { ...env, ...convexUrlEnv(deploymentUrl, options.urlEnv) },
-                shell: true,
-            });
-
-            if (built.exitCode !== 0) {
-                throw new CliUserError("errors.spaces.buildFailed", 1, { exit: describeExit(built) });
-            }
-        }
-    }
-    finally {
-        await runtime.dispose();
-    }
-}
-
-// The local half of a project deploy to a space with a platform-hosted
-// backend. Everything that can fail on this machine comes first (install,
-// bundle the backend and read its schema, build the front end, pack the built
-// site), so a broken project never touches the space. The backend then goes
+// The local half of a project deploy. Everything that can fail on this
+// machine comes first (install, bundle the backend and read its schema, build
+// the front end, pack the built site), so a broken project never touches the
+// space. The backend then goes
 // live before the site is uploaded, and the deploy is waited for: a backend
 // that was refused must not leave a new front end talking to the old backend.
 // The packed site is handed back for the caller to upload.
-export async function deploySpaceProjectLocally<Site>(
+export async function deployProjectLocally<Site>(
     options: {
         client: Parameters<typeof deployBackendBundle>[0];
         /** Schema changes that break deployed code and are intended. */
@@ -223,7 +124,7 @@ export async function deploySpaceProjectLocally<Site>(
         space: Space;
         timeoutMs: number;
     },
-    context: ProjectDeployContext,
+    context: Pick<CliExecutionContext, "env" | "execPath" | "stderr" | "translator">,
 ): Promise<{ backend: BackendDeploy | null; site: Site }> {
     const { client, note, project, space } = options;
     const t = context.translator.t.bind(context.translator);

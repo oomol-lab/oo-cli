@@ -7,7 +7,7 @@ import { assertVisibility } from "./manage.ts";
 import { spaceArgument, spaceInput, teamOptions } from "./shared.ts";
 
 // Who can open the site at the edge. Visibility gates the front end only;
-// data access is enforced by the app's own Convex functions.
+// data access is enforced by the app's own backend.
 
 const get: CliCommandDefinition<z.infer<typeof spaceInput>> = {
     name: "get",

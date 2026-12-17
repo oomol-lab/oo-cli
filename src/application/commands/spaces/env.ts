@@ -6,8 +6,8 @@ import { CliUserError } from "../../contracts/cli.ts";
 import { createSpacesClient, listEnvironmentNames, removeEnvironmentVariable, setEnvironmentVariable } from "./api.ts";
 import { spaceArgument, spaceInput, teamOptions, yesOption } from "./shared.ts";
 
-// Environment variables of the space's Convex deployment, read by its server
-// functions. Values are write-only: they come from stdin and are never
+// Environment variables of the space's backend, which receives them as
+// `env.NAME`. Values are write-only: they come from stdin and are never
 // accepted as arguments or printed.
 
 const maxNameLength = 256;

@@ -32,8 +32,6 @@ function writeSpace(space: Space, context: CliCommandContext): void {
         [t("labels.status"), space.building ? t("spaces.text.statusBuilding", { status: space.status }) : space.status],
         [t("spaces.text.visibility"), space.visibility],
         [t("spaces.text.url"), space.url],
-        [t("spaces.text.convexDeployment"), orDash(space.convexDeploymentName)],
-        [t("spaces.text.convexDeploymentUrl"), orDash(space.convexDeploymentUrl)],
         [t("spaces.text.nextCharge"), formatTime(space.nextChargeAt)],
         [t("spaces.text.suspendedAt"), formatTime(space.suspendedAt)],
         [t("spaces.text.graceUntil"), formatTime(space.graceUntil)],

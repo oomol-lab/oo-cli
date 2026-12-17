@@ -8,12 +8,11 @@ import { isDigits } from "../shared/duration.ts";
 import { formatFileSize } from "../shared/file-size.ts";
 import { formatTextTable } from "../shared/text-table.ts";
 import { createSpacesClient, listUsage } from "./api.ts";
-import { formatTime, orDash, spaceArgument, spaceInput, teamOptions } from "./shared.ts";
+import { formatTime, spaceArgument, spaceInput, teamOptions } from "./shared.ts";
 
-// Daily usage snapshots of a space, one per UTC day. For a space on Convex the
-// table shows the three metrics people look at most; the metric set follows
-// the backend, so the full set is in the JSON output only. A space with a
-// platform-hosted backend also has quotas, listed below the snapshots.
+// Daily usage snapshots of a space, one per UTC day. The table shows the
+// metrics people look at most; the full set is in the JSON output only. The
+// quotas of the space are listed below the snapshots.
 
 function parseDay(value: string, option: string): string {
     const day = value.trim();
@@ -34,8 +33,7 @@ function parseDay(value: string, option: string): string {
     return day;
 }
 
-// Integers as is, fractions with at most four decimals: traffic in GB is
-// usually a number like 0.0012.
+// Integers as is, fractions with at most four decimals.
 export function formatMetric(value: number): string {
     return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 }
@@ -119,11 +117,11 @@ export const usageCommand: CliCommandDefinition<z.infer<typeof usageInput>> = {
 
             context.stdout.write(`${formatTextTable<SpaceUsageRecord>([
                 { header: t("spaces.text.day"), render: record => record.day },
-                { header: t("spaces.text.seed"), render: record => orDash(record.seedStatus) },
-                { header: t("spaces.text.callsDay"), render: record => metric(record, "functionCalls", "currentDay") },
-                { header: t("spaces.text.callsMonth"), render: record => metric(record, "functionCalls", "currentMonth") },
-                { header: t("spaces.text.databaseIo"), render: record => metric(record, "databaseIoGb", "currentDay") },
-                { header: t("spaces.text.egress"), render: record => metric(record, "dataEgressGb", "currentDay") },
+                { header: t("spaces.text.requestsDay"), render: record => metric(record, "requests", "currentDay") },
+                { header: t("spaces.text.requestsPeriod"), render: record => metric(record, "requests", "currentMonth") },
+                { header: t("spaces.text.cpuMs"), render: record => metric(record, "cpuMs", "currentDay") },
+                { header: t("spaces.text.dbCalls"), render: record => metric(record, "dbCalls", "currentDay") },
+                { header: t("spaces.text.rowsWritten"), render: record => metric(record, "sqlRowsWritten", "currentDay") },
                 { header: t("spaces.text.sampledAt"), render: record => formatTime(record.sampledAt) },
             ], usage.items, colors)}\n`);
             writeQuota();

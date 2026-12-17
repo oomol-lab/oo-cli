@@ -23,8 +23,6 @@ const space = {
     url: "https://blog.example.test/",
     label: "blog",
     building: false,
-    convexDeploymentName: "happy-otter-1",
-    convexDeploymentUrl: "https://happy-otter-1.convex.cloud",
     nextChargeAt: 1_800_000_000,
     suspendedAt: null,
     graceUntil: null,
@@ -44,8 +42,6 @@ const job = {
     startedAt: 1_700_000_201,
     finishedAt: 1_700_000_205,
 };
-// A space whose backend the platform hosts: it has no Convex deployment.
-const hostedSpace = { ...space, dataPlane: "cloudflare", convexDeploymentName: null, convexDeploymentUrl: null };
 const backendDeployId = "0198a6f0-0000-7000-8000-00000000000b";
 const backendStorageRoute = `PUT ${storageBase}/bucket/backend.zip`;
 const backendFiles = {
@@ -318,73 +314,6 @@ describe("spaces commands", () => {
         });
     });
 
-    test("deploys a project: backend first, then the build, then the upload", async () => {
-        await withSandbox(async (sandbox) => {
-            // The sandbox has no PATH, so `node` in the build script can only
-            // be the embedded runtime. Windows processes need these to start.
-            for (const name of ["ComSpec", "PATHEXT", "SystemRoot", "TEMP", "TMP"]) {
-                sandbox.env[name] = process.env[name];
-            }
-
-            await writeFiles(sandbox.cwd, {
-                "build.js": [
-                    "const fs = require('node:fs');",
-                    "fs.mkdirSync('dist', { recursive: true });",
-                    "fs.writeFileSync('dist/index.html', [process.env.VITE_CONVEX_URL, process.env.APP_URL, fs.existsSync('backend.json'), process.env.CONVEX_DEPLOY_KEY ?? 'no-key'].join('|'));",
-                ].join("\n"),
-                "convex/schema.ts": "",
-                "node_modules/convex/bin/main.js": [
-                    "const fs = require('node:fs');",
-                    "fs.writeFileSync('backend.json', JSON.stringify({ args: process.argv.slice(2), key: process.env.CONVEX_DEPLOY_KEY }));",
-                    "console.log('convex output');",
-                ].join("\n"),
-                "package.json": JSON.stringify({ scripts: { build: "node build.js" } }),
-            });
-
-            const service = createService({
-                "GET /v1/spaces/blog": () => Response.json(space),
-                [`GET /v1/spaces/${space.id}`]: () => Response.json(space),
-                [`POST /v1/spaces/${space.id}/deploy-credentials`]: () => Response.json({
-                    deploymentUrl: space.convexDeploymentUrl,
-                    deploymentName: space.convexDeploymentName,
-                    deployKey: "deploy-key-1",
-                    expiresAt: 1_700_003_600,
-                }),
-                ...siteUploadRoutes(space.id, job),
-            });
-            const result = await sandbox.run(
-                ["spaces", "deploy", "blog", "--no-install", "--url-env", "APP_URL", "--wait", "--json"],
-                service,
-            );
-
-            expect(result.stderr).not.toContain("deploy-key-1");
-            expect(result.exitCode).toBe(0);
-            expect(JSON.parse(result.stdout)).toEqual({
-                ...job,
-                backendDeployed: true,
-                convexDeploymentUrl: space.convexDeploymentUrl,
-                url: space.url,
-            });
-            expect(result.stderr).toContain("convex output");
-            expect(JSON.parse(await readFile(join(sandbox.cwd, "backend.json"), "utf8"))).toEqual({
-                args: ["deploy", "--yes"],
-                key: "deploy-key-1",
-            });
-            // The build ran after the backend, with the deployment URL and
-            // without the deploy key.
-            expect(await readFile(join(sandbox.cwd, "dist", "index.html"), "utf8"))
-                .toBe(`${space.convexDeploymentUrl}|${space.convexDeploymentUrl}|true|no-key`);
-            expect(service.requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
-                "GET /v1/spaces/blog",
-                `POST /v1/spaces/${space.id}/deploy-credentials`,
-                `POST /v1/spaces/${space.id}/deploy-uploads`,
-                "PUT /bucket/site.zip",
-                `POST /v1/spaces/${space.id}/deploy-uploads/${uploadId}/commit`,
-                `GET /v1/spaces/${space.id}`,
-            ]);
-        });
-    });
-
     test("refuses a project deploy to a suspended space before building", async () => {
         await withSandbox(async (sandbox) => {
             await writeFiles(sandbox.cwd, { "package.json": JSON.stringify({ scripts: { build: "exit 1" } }) });
@@ -401,7 +330,7 @@ describe("spaces commands", () => {
         });
     });
 
-    test("deploys a project with a platform-hosted backend: bundle, build, backend, then the site", async () => {
+    test("deploys a project: bundle, build, backend, then the site", async () => {
         await withSandbox(async (sandbox) => {
             for (const name of ["ComSpec", "PATHEXT", "SystemRoot", "TEMP", "TMP"]) {
                 sandbox.env[name] = process.env[name];
@@ -412,15 +341,15 @@ describe("spaces commands", () => {
                 "build.js": [
                     "const fs = require('node:fs');",
                     "fs.mkdirSync('dist', { recursive: true });",
-                    "fs.writeFileSync('dist/index.html', [process.env.VITE_CONVEX_URL ?? 'no-convex', process.env.CONVEX_DEPLOY_KEY ?? 'no-key'].join('|'));",
+                    "fs.writeFileSync('dist/index.html', 'built');",
                 ].join("\n"),
                 "package.json": JSON.stringify({ scripts: { build: "node build.js" } }),
             });
 
             let confirmed: unknown;
             const service = createService({
-                "GET /v1/spaces/blog": () => Response.json(hostedSpace),
-                [`GET /v1/spaces/${space.id}`]: () => Response.json(hostedSpace),
+                "GET /v1/spaces/blog": () => Response.json(space),
+                [`GET /v1/spaces/${space.id}`]: () => Response.json(space),
                 ...backendDeployRoutes(space.id, async (request) => {
                     confirmed = await request.json();
 
@@ -438,12 +367,11 @@ describe("spaces commands", () => {
                 ...job,
                 backendDeployed: true,
                 backendDeployId,
-                convexDeploymentUrl: null,
                 url: space.url,
             });
             expect(confirmed).toEqual({ confirm: ["unique_index", "column_rename"] });
-            // The build got nothing that belongs to a Convex deploy.
-            expect(await readFile(join(sandbox.cwd, "dist", "index.html"), "utf8")).toBe("no-convex|no-key");
+            // The build ran on the embedded runtime: the sandbox has no PATH.
+            expect(await readFile(join(sandbox.cwd, "dist", "index.html"), "utf8")).toBe("built");
             expect(service.requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
                 "GET /v1/spaces/blog",
                 `POST /v1/spaces/${space.id}/backend-deploys`,
@@ -475,7 +403,7 @@ describe("spaces commands", () => {
             await writeFiles(sandbox.cwd, { ...backendFiles, "dist/index.html": "<h1>hi</h1>", "package.json": "{}" });
 
             const service = createService({
-                "GET /v1/spaces/blog": () => Response.json(hostedSpace),
+                "GET /v1/spaces/blog": () => Response.json(space),
                 ...backendDeployRoutes(space.id, () => Response.json(
                     { deploy: { id: backendDeployId, status: "failed", error: "schema_rejected: duplicate rows" } },
                     { status: 202 },
@@ -504,7 +432,7 @@ describe("spaces commands", () => {
             await writeFiles(sandbox.cwd, { ...backendFiles, "dist/index.html": "<h1>hi</h1>", "package.json": "{}" });
 
             const service = createService({
-                "GET /v1/spaces/blog": () => Response.json(hostedSpace),
+                "GET /v1/spaces/blog": () => Response.json(space),
                 ...backendDeployRoutes(space.id, () => Response.json(
                     { deploy: { id: backendDeployId, status: "superseded", error: null } },
                     { status: 202 },
@@ -534,7 +462,7 @@ describe("spaces commands", () => {
                 "package.json": JSON.stringify({ scripts: { build: "node build.js" } }),
             });
 
-            const service = createService({ "GET /v1/spaces/blog": () => Response.json(hostedSpace) });
+            const service = createService({ "GET /v1/spaces/blog": () => Response.json(space) });
             const result = await sandbox.run(["spaces", "deploy", "blog", "--no-install", "--json"], service);
 
             expect(result.exitCode).toBe(1);
@@ -554,7 +482,7 @@ describe("spaces commands", () => {
             await writeFiles(sandbox.cwd, { ...backendFiles, "dist/index.html": "<h1>hi</h1>", "package.json": "{}" });
 
             const service = createService({
-                "GET /v1/spaces/blog": () => Response.json(hostedSpace),
+                "GET /v1/spaces/blog": () => Response.json(space),
                 ...backendDeployRoutes(space.id, () => Response.json(
                     { code: "schema_confirmation_required", message: "Schema changes need confirmation: confirm=unique_index" },
                     { status: 409 },
@@ -574,49 +502,35 @@ describe("spaces commands", () => {
         });
     });
 
-    test("deploys only the site of a project without a backend to a platform-hosted space", async () => {
+    test("deploys only the site of a project without a backend", async () => {
         await withSandbox(async (sandbox) => {
             await writeFiles(sandbox.cwd, { "dist/index.html": "<h1>hi</h1>", "package.json": "{}" });
 
             const service = createService({
-                "GET /v1/spaces/blog": () => Response.json(hostedSpace),
+                "GET /v1/spaces/blog": () => Response.json(space),
                 ...siteUploadRoutes(space.id, { ...job, status: "queued", version: null }),
             });
             const result = await sandbox.run(["spaces", "deploy", "blog", "--no-install", "--json"], service);
 
             expect(result.exitCode).toBe(0);
-            expect(JSON.parse(result.stdout)).toMatchObject({ backendDeployed: false, backendDeployId: null, convexDeploymentUrl: null });
+            expect(JSON.parse(result.stdout)).toMatchObject({ backendDeployed: false, backendDeployId: null });
             expect(service.requests.some(request => request.url.includes("backend-deploys"))).toBe(false);
         });
     });
 
-    test("refuses a backend written for the other kind of space before building", async () => {
+    test("refuses a project whose backend still runs on Convex before building", async () => {
         await withSandbox(async (sandbox) => {
             await writeFiles(sandbox.cwd, {
                 "convex/schema.ts": "",
                 "package.json": JSON.stringify({ scripts: { build: "exit 1" } }),
             });
 
-            const hosted = createService({ "GET /v1/spaces/blog": () => Response.json(hostedSpace) });
-            const onHosted = await sandbox.run(["spaces", "deploy", "blog", "--no-install", "--json"], hosted);
+            const service = createService({ "GET /v1/spaces/blog": () => Response.json(space) });
+            const result = await sandbox.run(["spaces", "deploy", "blog", "--no-install", "--json"], service);
 
-            expect(onHosted.exitCode).toBe(1);
-            expect(JSON.parse(onHosted.stderr).error.code).toBe("spaces.backendNeedsMigration");
-            expect(hosted.requests).toHaveLength(1);
-        });
-
-        await withSandbox(async (sandbox) => {
-            await writeFiles(sandbox.cwd, {
-                ...backendFiles,
-                "package.json": JSON.stringify({ scripts: { build: "exit 1" } }),
-            });
-
-            const convex = createService({ "GET /v1/spaces/blog": () => Response.json(space) });
-            const onConvex = await sandbox.run(["spaces", "deploy", "blog", "--no-install", "--json"], convex);
-
-            expect(onConvex.exitCode).toBe(1);
-            expect(JSON.parse(onConvex.stderr).error.code).toBe("spaces.backendNeedsConvex");
-            expect(convex.requests).toHaveLength(1);
+            expect(result.exitCode).toBe(1);
+            expect(JSON.parse(result.stderr).error.code).toBe("spaces.backendNeedsMigration");
+            expect(service.requests).toHaveLength(1);
         });
     });
 
@@ -791,10 +705,10 @@ describe("spaces commands", () => {
                     spaceId: space.id,
                     day: "2026-09-01",
                     sampledAt: 1_700_000_000,
-                    seedStatus: "complete",
+                    seedStatus: null,
                     metrics: {
-                        dataEgressGb: { unit: "GB", currentDay: 0.001234567, currentMonth: 0.5 },
-                        functionCalls: { unit: "count", currentDay: 12, currentMonth: 340 },
+                        cpuMs: { unit: "ms", currentDay: 1.234567, currentMonth: 40 },
+                        requests: { unit: "count", currentDay: 12, currentMonth: 340 },
                     },
                 }],
             };
@@ -802,7 +716,11 @@ describe("spaces commands", () => {
             const result = await sandbox.run(["spaces", "usage", "blog", "--from", "2026-09-01", "--to", "2026-09-02"], service);
             const query = new URL(service.requests[0]!.url).searchParams;
 
-            expect(result.stdout).toContain("2026-09-01  complete  12           340            -         0.0012     2023-11-14T22:13:20Z");
+            expect(result.stdout).toBe([
+                "Day         Requests (day)  Requests (period)  CPU ms  DB calls  Rows written  Sampled at",
+                "2026-09-01  12              340                1.2346  -         -             2023-11-14T22:13:20Z",
+                "",
+            ].join("\n"));
             expect(query.get("from")).toBe("2026-09-01");
             expect(query.get("to")).toBe("2026-09-02");
 
@@ -814,7 +732,7 @@ describe("spaces commands", () => {
         });
     });
 
-    test("lists the quotas of a platform-hosted space below the daily usage", async () => {
+    test("lists the quotas of a space below the daily usage", async () => {
         await withSandbox(async (sandbox) => {
             const quota = {
                 counters: [
