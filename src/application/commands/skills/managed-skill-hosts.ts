@@ -1,9 +1,11 @@
 import type { Stats } from "node:fs";
+import type { CliExecutionContext } from "../../contracts/cli.ts";
 import type { BundledSkillAgentName } from "./managed-skill-agents.ts";
 
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { CliUserError } from "../../contracts/cli.ts";
+import { getExcludedSkillAgents } from "../../schemas/settings.ts";
 import { isFileMissingError, isPathMissingError } from "../../shared/fs-errors.ts";
 import { directoryExists } from "./bundled-skill-observation.ts";
 import {
@@ -36,19 +38,81 @@ export interface ManagedSkillHostInstallation extends ManagedSkillHost {
 
 export const sharedSkillHostAgentName = "universal" satisfies BundledSkillAgentName;
 
+interface ResolveManagedSkillHostsOptions {
+    onHostError?: (agentName: BundledSkillAgentName, error: unknown) => void;
+}
+
 /**
- * Lists the hosts skills can be published into. A host that cannot be inspected
- * (for example a home without search permission) fails the whole call, unless
- * `onHostError` is given: the host is then reported there and left out.
+ * Lists every host that may hold skills, including agents the user excluded.
+ * Use it to find, report, and remove skills: a link left behind in an excluded
+ * agent would dangle once the shared copy is gone. To add skills, use
+ * `resolveManagedSkillPublicationHosts`.
+ *
+ * A host that cannot be inspected (for example a home without search
+ * permission) fails the whole call, unless `onHostError` is given: the host is
+ * then reported there and left out.
  */
 export async function resolveAvailableManagedSkillHosts(
     env: Record<string, string | undefined>,
-    options: {
-        onHostError?: (agentName: BundledSkillAgentName, error: unknown) => void;
+    options: ResolveManagedSkillHostsOptions = {},
+): Promise<ManagedSkillHost[]> {
+    return await resolveManagedSkillHosts(
+        env,
+        availableBundledSkillAgentNames,
+        options,
+    );
+}
+
+/**
+ * Lists the hosts oo may add skills to: the available ones without the agents
+ * the user excluded through `skills.agents.exclude`.
+ */
+export async function resolveManagedSkillPublicationHosts(
+    context: Pick<CliExecutionContext, "env" | "settingsStore">,
+    options: ResolveManagedSkillHostsOptions & {
+        /** Lists these agents only. */
+        agentNames?: readonly BundledSkillAgentName[];
     } = {},
 ): Promise<ManagedSkillHost[]> {
+    const excludedAgentNames = getExcludedSkillAgents(
+        await context.settingsStore.read(),
+    );
+
+    // Agents are left out before aliased hosts are collapsed: one that is left
+    // out can share its directory with one that is not, which must stand for it.
+    return await resolveManagedSkillHosts(
+        context.env,
+        (options.agentNames ?? availableBundledSkillAgentNames).filter(
+            agentName => !isExcludedSkillAgent(agentName, excludedAgentNames),
+        ),
+        options,
+    );
+}
+
+// The shared host cannot be excluded: every other agent links to its copy.
+export function isExcludedSkillAgent(
+    agentName: BundledSkillAgentName,
+    excludedAgentNames: readonly string[],
+): boolean {
+    return agentName !== sharedSkillHostAgentName
+        && excludedAgentNames.includes(agentName);
+}
+
+export async function managedSkillHostsShareDirectory(
+    left: Pick<ManagedSkillHost, "homeDirectory">,
+    right: Pick<ManagedSkillHost, "homeDirectory">,
+): Promise<boolean> {
+    return await resolveManagedSkillsDirectoryIdentity(left.homeDirectory)
+        === await resolveManagedSkillsDirectoryIdentity(right.homeDirectory);
+}
+
+async function resolveManagedSkillHosts(
+    env: Record<string, string | undefined>,
+    agentNames: readonly BundledSkillAgentName[],
+    options: ResolveManagedSkillHostsOptions,
+): Promise<ManagedSkillHost[]> {
     const hosts = await Promise.all(
-        availableBundledSkillAgentNames.map(async (agentName) => {
+        agentNames.map(async (agentName) => {
             try {
                 return await readAvailableManagedSkillHost(env, agentName);
             }

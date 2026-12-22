@@ -27,8 +27,8 @@ import {
 } from "./interactive-prompts.ts";
 import { writeLocalSkillMetadata } from "./local-skill-ownership.ts";
 import {
-    resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
 } from "./managed-skill-hosts.ts";
 import { writeManagedSkillMetadata } from "./managed-skill-metadata.ts";
 import {
@@ -296,7 +296,7 @@ async function publishResolvedSkillPackage(
     });
     const registryHostInstallations = request.sourceKind === "registry"
         ? resolveManagedSkillHostInstallations(
-                await resolveAvailableManagedSkillHosts(context.env),
+                await resolveManagedSkillPublicationHosts(context),
                 request.skillId,
             )
         : [];

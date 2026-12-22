@@ -9,7 +9,10 @@ import type {
     ManagedSkillInstallPublication,
     ManagedSkillInstallSummary,
 } from "./install-output.ts";
-import type { ManagedSkillHostInstallation } from "./managed-skill-hosts.ts";
+import type {
+    ManagedSkillHost,
+    ManagedSkillHostInstallation,
+} from "./managed-skill-hosts.ts";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { CliUserError } from "../../contracts/cli.ts";
@@ -30,6 +33,7 @@ import {
     createMissingManagedSkillHostError,
     resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallation,
+    resolveManagedSkillPublicationHosts,
 } from "./managed-skill-hosts.ts";
 import {
     isBundledSkillDirectoryWritable,
@@ -50,7 +54,7 @@ export async function installBundledSkill(
     options: { force?: boolean } = {},
 ): Promise<ManagedSkillInstallSummary> {
     const force = options.force === true;
-    const installations = await resolveAvailableBundledSkillHostInstallations(
+    const installations = await resolveBundledSkillPublicationInstallations(
         context,
         skillName,
     );
@@ -150,13 +154,35 @@ export async function writeBundledSkillCanonical(options: {
     return canonicalSkillDirectoryPath;
 }
 
+// Where the skill may be installed, including agents the user excluded.
 export async function resolveAvailableBundledSkillHostInstallations(
     context: Pick<CliExecutionContext, "env" | "settingsStore">,
     skillName: BundledSkillName,
 ): Promise<BundledSkillHostInstallation[]> {
-    const settingsFilePath = context.settingsStore.getFilePath();
-    const hosts = await resolveAvailableManagedSkillHosts(context.env);
+    return createBundledSkillHostInstallations(
+        await resolveAvailableManagedSkillHosts(context.env),
+        skillName,
+        context.settingsStore.getFilePath(),
+    );
+}
 
+// Where installing the skill puts it, without the agents the user excluded.
+export async function resolveBundledSkillPublicationInstallations(
+    context: Pick<CliExecutionContext, "env" | "settingsStore">,
+    skillName: BundledSkillName,
+): Promise<BundledSkillHostInstallation[]> {
+    return createBundledSkillHostInstallations(
+        await resolveManagedSkillPublicationHosts(context),
+        skillName,
+        context.settingsStore.getFilePath(),
+    );
+}
+
+function createBundledSkillHostInstallations(
+    hosts: readonly ManagedSkillHost[],
+    skillName: BundledSkillName,
+    settingsFilePath: string,
+): BundledSkillHostInstallation[] {
     return hosts.map(host => ({
         ...resolveManagedSkillHostInstallation(host, skillName),
         canonicalSkillDirectoryPath: resolveBundledSkillCanonicalDirectoryPath(

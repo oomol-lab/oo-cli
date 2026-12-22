@@ -90,13 +90,25 @@ const skillsBundledSettingsShape = {
 const skillsBundledSettingsReadSchema = z.object(skillsBundledSettingsShape);
 const skillsBundledSettingsSchema = z.object(skillsBundledSettingsShape).strict();
 
+// Agents the user does not want oo to add skills to. Plain strings rather than an
+// enum: the list is parsed on every settings write, so a name written by a
+// release that supports more agents must not break unrelated settings.
+const skillsAgentsSettingsShape = {
+    exclude: z.array(z.string()).optional(),
+};
+
+const skillsAgentsSettingsReadSchema = z.object(skillsAgentsSettingsShape);
+const skillsAgentsSettingsSchema = z.object(skillsAgentsSettingsShape).strict();
+
 const skillsSettingsReadSchema = z.object({
+    agents: skillsAgentsSettingsReadSchema.optional(),
     auto_trigger: skillsAutoTriggerSettingsReadSchema.optional(),
     bundled: skillsBundledSettingsReadSchema.optional(),
     recommend: skillsRecommendSettingsReadSchema.optional(),
 });
 
 const skillsSettingsSchema = z.object({
+    agents: skillsAgentsSettingsSchema.optional(),
     auto_trigger: skillsAutoTriggerSettingsSchema.optional(),
     bundled: skillsBundledSettingsSchema.optional(),
     recommend: skillsRecommendSettingsSchema.optional(),
@@ -177,6 +189,15 @@ const defaultSettingsCommentBlocks = [
         "# Supported values: true or false.",
         "# [skills.bundled]",
         "# auto_sync = true",
+    ],
+    [
+        "# skills.agents.exclude lists agents that oo must not add skills to, even when their home directory exists.",
+        "# Supported values: \"claude\", \"hermes\", \"codebuddy\", \"workbuddy\", \"trae\", \"trae-cn\", \"openclaw\", \"qoderwork\", \"deepseek-tui\".",
+        "# Default: none.",
+        "# Manage this with `oo skills agents disable` and `oo skills agents enable`.",
+        "# Adding an agent by hand keeps the skills it already has. To remove them, run `oo skills agents disable <agent>`.",
+        "# [skills.agents]",
+        "# exclude = [\"trae-cn\"]",
     ],
 ] as const;
 
@@ -267,6 +288,11 @@ function buildPersistedSkillsSection(
     }
 
     const persistedSkills: Record<string, unknown> = {};
+    const excludedAgents = skills?.agents?.exclude;
+
+    if (excludedAgents !== undefined && excludedAgents.length > 0) {
+        persistedSkills.agents = { exclude: excludedAgents };
+    }
 
     if (Object.keys(persistedRecommend).length > 0) {
         persistedSkills.recommend = persistedRecommend;
@@ -584,6 +610,59 @@ export function removeAutoTriggerDisabledSkills(
             auto_trigger: {
                 ...settings.skills?.auto_trigger,
                 disabled: next,
+            },
+        },
+    };
+}
+
+export function getExcludedSkillAgents(
+    settings: AppSettings,
+): readonly string[] {
+    return settings.skills?.agents?.exclude ?? [];
+}
+
+export function addExcludedSkillAgents(
+    settings: AppSettings,
+    agentNames: readonly string[],
+): AppSettings {
+    return {
+        ...settings,
+        skills: {
+            ...settings.skills,
+            agents: {
+                ...settings.skills?.agents,
+                exclude: sortUnique([
+                    ...getExcludedSkillAgents(settings),
+                    ...agentNames,
+                ]),
+            },
+        },
+    };
+}
+
+export function removeExcludedSkillAgents(
+    settings: AppSettings,
+    agentNames: readonly string[],
+): AppSettings {
+    const removal = new Set(agentNames);
+    const current = getExcludedSkillAgents(settings);
+    const next = current.filter(name => !removal.has(name));
+
+    if (next.length === current.length) {
+        return settings;
+    }
+
+    if (next.length === 0) {
+        return deleteNestedProperty(settings, ["skills", "agents", "exclude"]);
+    }
+
+    return {
+        ...settings,
+        skills: {
+            ...settings.skills,
+            agents: {
+                ...settings.skills?.agents,
+                exclude: next,
             },
         },
     };

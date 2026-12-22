@@ -86,7 +86,9 @@ CodeBuddy, WorkBuddy, Trae, Trae CN, OpenClaw, QoderWork, and DeepSeek TUI.
 
 Bundled skills are kept in sync with each `oo` release. See the
 [command reference](./docs/commands.md) for the exact skill targets and how to
-manage them manually.
+manage them manually. To keep skills out of an agent you do not use, run
+`oo skills agents disable <agent>`, for example `trae-cn`. An agent that shares
+its skill directory with an enabled agent still sees the skills there.
 
 Agents may use a bundled skill on their own when a request matches it. To make
 them wait until you ask by name, run `oo skills auto-trigger off --all` (or name

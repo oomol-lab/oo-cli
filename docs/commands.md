@@ -1551,7 +1551,8 @@ Search connector actions with one free-form query.
 
 Before running a command, `oo` silently synchronizes bundled and registry skills
 for the universal `~/.agents` host, which is always provisioned (created when
-missing), and for every other supported host directory that already exists.
+missing), and for every other supported host directory that already exists,
+except the agents disabled with `oo skills agents disable`.
 
 - Bundled skills: `oo` ensures `oo`, `oo-find-skills`, `oo-create-skill`, and
   `oo-publish-skill` are installed for the universal `~/.agents` host and each
@@ -1585,6 +1586,11 @@ missing), and for every other supported host directory that already exists.
   such as a symbolic link whose target has been removed or a regular file. The
   remaining hosts still install, and `oo info` keeps reporting the host so the
   broken path stays visible.
+- Disabled agents: an agent disabled with `oo skills agents disable` receives no
+  skills from startup synchronization or from any other command that publishes
+  skills, unless that command names the agent with `--agent`. Uninstalling a
+  skill still removes it from disabled agents. An agent whose skill directory is
+  also the one of an enabled agent keeps seeing the skills published there.
 - Shared host directories: supported hosts whose skill directories resolve to
   the same location — for example `~/.claude/skills` symlinked to
   `~/.agents/skills` — are one host. The skill is installed there once and is
@@ -1785,7 +1791,7 @@ Initialize one local skill in the selected agent's own skill directory.
 - Target directory: the skill is created at the selected agent's
   `<agent-home>/skills/<skill-id>`.
 - Publication mode: with `--agent universal`, the new skill is also linked into
-  every other available agent that has no skill of that name, so they all use
+  every other available, enabled agent that has no skill of that name, so they all use
   the same files. A home set through `HERMES_HOME` or `OPENCLAW_HOME` is not
   linked; create the skill with that `--agent` instead. With any other `--agent`,
   the skill stays in that agent only.
@@ -1913,7 +1919,7 @@ Convert one skill into an OOMOL package and run the publish step.
   updates registry ownership metadata. If the source path is not canonical
   registry storage, it replaces `<config-dir>/skills/registry/<skill-id>` with
   the published source, then publishes canonical storage to every
-  available supported agent. If no supported agent home is available, publish and
+  available, enabled agent. If no supported agent home is available, publish and
   canonical writeback still succeed.
 - Output: on success, text output prints the skill id, final package specifier,
   selected visibility (`private` or `public`), and the Hub package URL
@@ -2087,7 +2093,7 @@ Install bundled or published skills into supported local skill directories.
   with `oo skills install <packageName>`.
 - Target directory: bundled and published skills are published to the universal
   `~/.agents` host (created when missing) and each other existing supported host
-  directory, currently
+  directory that is not disabled with `oo skills agents disable`, currently
   `~/.agents/skills/<skill-id>`,
   `~/.claude/skills/<skill-id>`,
   `${HERMES_HOME:-~/.hermes}/skills/<skill-id>`,
@@ -2225,7 +2231,7 @@ Update installed oo-managed published skills.
   determine the latest available package version.
 - Update order: the command refreshes the canonical
   `<config-dir>/skills/registry/<skill-id>` copy before republishing to
-  each existing supported host directory.
+  each existing supported host directory that is not disabled.
 - Interactive terminals: renders live progress while checking and updating
   skills.
 - Non-interactive terminals: prints one status line for each current or failed
@@ -2333,7 +2339,7 @@ directory.
   - `update-available` — registry latest is newer than the installed
     version; `oo skills update` will upgrade.
   - `up-to-date` — installed version matches the registry latest, **and**
-    all hosts hold the canonical publication, as a link to the shared
+    all enabled hosts hold the canonical publication, as a link to the shared
     `~/.agents/skills` copy or as a real copy.
   - `repair-required` — installed version equals the registry latest, but
     the host publication has drifted from the canonical layout in a way
@@ -2410,6 +2416,78 @@ Common rules:
 - The JSON payload never includes `apiKey`, raw HTTP request/response bodies,
   stack traces, or unredacted endpoint secrets.
 
+### `oo skills agents`
+
+Choose which agents receive skills. By default `oo` publishes skills to every
+supported agent whose home directory exists. Disable the ones you do not use, for
+example when another program created the directory. This is a command group with
+three subcommands.
+
+- Agent names: `claude`, `hermes`, `codebuddy`, `workbuddy`, `trae`, `trae-cn`,
+  `openclaw`, `qoderwork`, and `deepseek-tui`. `universal` (`~/.agents`) holds the
+  copies the other agents link to and cannot be disabled.
+- Persistence: disabled agents are stored in the CLI settings file as
+  `exclude` under `[skills.agents]`.
+- Hand-edited settings: adding an agent to `exclude` stops new skills from
+  reaching it but removes nothing. Run `oo skills agents disable <agent>` to
+  remove the skills it already has.
+- Explicit targets: `oo skills repair`, `init`, and `adopt` still write to a
+  disabled agent when it is named with `--agent`.
+
+#### `oo skills agents list`
+
+List the supported agents and whether each one receives skills.
+
+- Options: `--json` / `--format json` / `--show-schema-version` control output.
+- Output (JSON): `{ agents, excluded }`. Each `agents` entry has `id`,
+  `enabled`, `installed` (whether the agent home directory exists), and
+  `skillDir`. `excluded` is the stored list, which may contain names this
+  release does not know.
+
+#### `oo skills agents disable <agent...>`
+
+Stop publishing skills to the named agents and remove the skills `oo` put there.
+
+- Arguments: one or more agent names. The agent does not have to be installed,
+  so it can be disabled in advance.
+- Removed: bundled and registry skills in the agent's skill directory, including
+  copies with local edits, and links to local skills in `~/.agents/skills`.
+- Kept: the copies in `~/.agents/skills`, local skills that belong to the agent
+  itself, and skills `oo` does not manage.
+- Shared directory: when an enabled agent uses the same skill directory, nothing
+  is removed and the agent is reported as `shared-directory`.
+- Options: `--json` / `--format json` / `--show-schema-version` control output.
+- Output (JSON): `{ excluded, results }`. Each `results` entry has `agent`,
+  `status` (`completed | failed | not-installed | shared-directory`), and
+  `skills`, an array of `{ name, status }` where `status` is `removed` or
+  `failed`.
+- Exit code: `2` for a missing or unsupported agent name or for `universal`; the
+  setting is then unchanged. `1` when the setting was saved but some skills
+  could not be removed; run the same command again to finish.
+
+#### `oo skills agents enable <agent...>`
+
+Publish skills to the named agents again, starting right away.
+
+- Arguments: one or more agent names. A name that is only present in the stored
+  list is also accepted, so an outdated entry can be cleared.
+- Added: bundled skills, installed registry skills, and links to the local
+  skills in `~/.agents/skills`. A home set through `HERMES_HOME` or
+  `OPENCLAW_HOME` does not receive the local skills.
+- Bundled skills: when `skills.bundled.auto_sync` is `false`, bundled skills are
+  not added; run `oo skills install` to add them.
+- Safety: a same-name skill that is not the expected `oo`-managed skill, or a
+  registry skill from another package or version, is left untouched and reported
+  as `skipped`.
+- Options: `--json` / `--format json` / `--show-schema-version` control output.
+- Output (JSON): same shape as `disable`, with the skill statuses `published`,
+  `skipped`, and `failed`, and the agent statuses `completed`, `failed`, and
+  `not-installed`.
+- Exit code: `2` for a missing or unsupported agent name or for `universal`; the
+  setting is then unchanged. `1` when the setting was saved but some skills could
+  not be published; fix the cause and run the same command again to publish the
+  rest. Skipped skills do not affect the exit code.
+
 ### `oo skills auto-trigger`
 
 Control whether agents may load a bundled skill without being asked to. This is
@@ -2422,7 +2500,8 @@ Turning auto-trigger off leaves the skill installed and still invocable by name
 changes is that the agent no longer offers to use it on its own.
 
 - Scope: the setting is per skill, not per agent. One run applies it to every
-  supported agent host, using whichever mechanism that agent understands.
+  supported agent host that is not disabled with `oo skills agents disable`,
+  using whichever mechanism that agent understands.
 - Persistence: the choice is stored in the CLI settings file under
   `[skills.auto_trigger]` and survives across sessions.
 - Application: the setting is an input to skill publication, not a runtime
@@ -2660,7 +2739,7 @@ Remove oo-managed skills from supported local skill directories.
   `<config-dir>/skills/bundled/universal/<skill>`.
   Published skills remove `<config-dir>/skills/registry/<skill>`.
 - Target directory removed: bundled and published skills are removed from every
-  existing supported host directory, currently
+  existing supported host directory, including those of disabled agents, currently
   `~/.agents/skills/<skill>`,
   `~/.claude/skills/<skill>`, `${HERMES_HOME:-~/.hermes}/skills/<skill>`,
   `~/.codebuddy/skills/<skill>`, `~/.workbuddy/skills/<skill>`,
@@ -2700,7 +2779,9 @@ copy from the trusted local source.
   skills. Inputs are de-duplicated; input order is preserved.
 - Options: `--agent <agent>` may be repeated to choose target agents. When
   omitted, the command targets every currently-available supported agent (the
-  same set used by `oo skills install` defaults). Inputs are de-duplicated.
+  same set used by `oo skills install` defaults), which leaves out agents disabled
+  with `oo skills agents disable`. A disabled agent named with `--agent` is still
+  repaired. Inputs are de-duplicated.
 - Options: `--json` / `--format json` emits a structured payload (see JSON
   output below). `--show-schema-version` (only meaningful with JSON output)
   prepends `schemaVersion`.

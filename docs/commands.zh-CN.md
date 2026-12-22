@@ -1284,7 +1284,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 ## AI Agent Skill
 
 在执行具体命令前，`oo` 会为通用 `~/.agents` host（始终就绪，缺失时自动创建）
-以及其他已经存在的受支持 Agent 目录静默同步 bundled 和 registry skills。
+以及其他已经存在的受支持 Agent 目录静默同步 bundled 和 registry skills，用
+`oo skills agents disable` 停用的 Agent 除外。
 
 - 内置 skill：`oo` 会确保通用 `~/.agents` host 以及每个检测到的 Claude Code、
   Hermes、CodeBuddy、WorkBuddy、Trae、Trae CN、OpenClaw、QoderWork 和
@@ -1310,6 +1311,10 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 不可用的 Agent 目录：如果某个受支持 Agent 的 skill 目录路径被 `oo` 无法在其上
   创建目录的东西占用（例如目标已被删除的软链接，或一个普通文件），该 Agent 会被
   跳过，其余 Agent 仍正常安装；`oo info` 仍会列出该 Agent，便于发现损坏路径。
+- 已停用的 Agent：用 `oo skills agents disable` 停用的 Agent 不会从启动同步或其他
+  发布 skill 的命令得到 skill，除非命令用 `--agent` 点名它。卸载 skill 时仍会从
+  已停用的 Agent 中移除。如果它的 skill 目录同时被某个未停用的 Agent 使用，它仍能
+  看到发布到该目录的 skill。
 - 共享 Agent 目录：如果多个受支持 Agent 的 skill 目录指向同一个位置（例如
   `~/.claude/skills` 软链接到 `~/.agents/skills`），它们会被视为同一个 host：
   skill 只安装一次，并归属到更具体的 Agent，即通用 `~/.agents` host 让位于与
@@ -1477,7 +1482,7 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 选项：`--title <title>` 将 `metadata.title` 写入生成的 `SKILL.md`
   frontmatter。
 - 目标目录：skill 会创建在所选 Agent 的 `<agent-home>/skills/<skill-id>`。
-- 发布方式：使用 `--agent universal` 时，新 skill 会同时链接到其他所有可用且没有
+- 发布方式：使用 `--agent universal` 时，新 skill 会同时链接到其他所有可用、未停用且没有
   同名 skill 的 Agent，它们共用同一份文件。由 `HERMES_HOME` 或 `OPENCLAW_HOME`
   指定的 home 不会被链接，请改用对应的 `--agent` 创建。使用其他 `--agent` 时，
   skill 只属于该 Agent。
@@ -1578,8 +1583,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   `metadata.version` 写回 `SKILL.md` frontmatter。
 - Registry 回写：发布 oo-managed registry skill 后，命令会更新 registry 所有权
   metadata。如果来源路径不是 canonical registry 存储，会先用已发布来源替换
-  `<config-dir>/skills/registry/<skill-id>`，然后将 canonical 存储发布到每个可用的
-  受支持 Agent。即使没有可用的受支持 Agent home，发布和 canonical 回写仍会成功。
+  `<config-dir>/skills/registry/<skill-id>`，然后将 canonical 存储发布到每个可用且
+  未停用的受支持 Agent。即使没有可用的受支持 Agent home，发布和 canonical 回写仍会成功。
 - 输出：成功时，文本输出会打印 skill id、最终包标识、所选可见性（`private`
   或 `public`）以及当前账号 endpoint 对应的 Hub 包页面 URL，例如生产账号使用
   `https://hub.oomol.com/package/<packageName>`。失败时命令以非零状态退出，并保持
@@ -1718,7 +1723,7 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   Agent 目录）。内置 skill 会自动以新布局重建；之前安装
   的已发布 skill 需要通过 `oo skills install <packageName>` 重新安装。
 - 目标目录：内置和已发布 skill 会发布到通用 `~/.agents` host（缺失时自动创建）
-  以及其他所有已存在的受支持 Agent 目录，目前包括
+  以及其他所有已存在且未用 `oo skills agents disable` 停用的受支持 Agent 目录，目前包括
   `~/.agents/skills/<skill-id>`
   和 `~/.claude/skills/<skill-id>`，以及
   `${HERMES_HOME:-~/.hermes}/skills/<skill-id>`、
@@ -1833,7 +1838,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 已发布 skill：registry skill 会从 `.oo-metadata.json` 读取所属包名，再通过
   不带显式版本的 package info 请求判断最新可用版本。
 - 更新顺序：命令会先刷新 canonical 目录
-  `<config-dir>/skills/registry/<skill-id>`，再同步到所有已存在的受支持 Agent 目录。
+  `<config-dir>/skills/registry/<skill-id>`，再同步到所有已存在且未停用的受支持
+  Agent 目录。
 - 交互式终端：会显示实时进度。
 - 非交互式终端：对每个已是最新或失败的 skill 输出一行状态信息；对每个已更新
   的 Agent 目标路径输出一行成功信息。
@@ -1925,7 +1931,7 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - `status` 取值：
   - `update-available` —— registry 最新版本高于已安装版本；`oo skills update`
     会升级。
-  - `up-to-date` —— 已安装版本与 registry 最新版本一致，且所有 host 都持有
+  - `up-to-date` —— 已安装版本与 registry 最新版本一致，且所有未停用的 host 都持有
     canonical 内容：链接到共享的 `~/.agents/skills` 副本，或为真实副本。
   - `repair-required` —— 已安装版本与 registry 最新版本一致，但 host
     publication 与 canonical 布局发生了 `oo skills update` 会重写的偏离：
@@ -1997,6 +2003,67 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - JSON 输出永远不会包含 `apiKey`、原始 HTTP 请求 / 响应体、stack trace 或未
   脱敏的 endpoint secret。
 
+### `oo skills agents`
+
+选择哪些 Agent 接收 skill。默认情况下，只要受支持 Agent 的 home 目录存在，`oo` 就会
+向它发布 skill。可以停用不使用的 Agent，例如目录是由其他程序创建的。这是一个命令组，
+包含三个子命令。
+
+- Agent 名称：`claude`、`hermes`、`codebuddy`、`workbuddy`、`trae`、`trae-cn`、
+  `openclaw`、`qoderwork` 和 `deepseek-tui`。`universal` (`~/.agents`) 存放其他 Agent
+  所链接的副本，不能停用。
+- 持久化：停用的 Agent 存储在 CLI 设置文件 `[skills.agents]` 下的 `exclude` 中。
+- 手工修改设置：把 Agent 加入 `exclude` 后，新的 skill 不再发布到该 Agent，但不会
+  移除已有的 skill。运行 `oo skills agents disable <agent>` 可移除它们。
+- 点名目标：用 `--agent` 点名时，`oo skills repair`、`init` 和 `adopt` 仍会写入已停用
+  的 Agent。
+
+#### `oo skills agents list`
+
+列出受支持的 Agent，以及它们是否接收 skill。
+
+- 选项：`--json` / `--format json` / `--show-schema-version` 控制输出。
+- 输出(JSON)：`{ agents, excluded }`。`agents` 的每一项包含 `id`、`enabled`、
+  `installed` (Agent home 目录是否存在)和 `skillDir`。`excluded` 是保存的列表，其中
+  可能有当前版本不认识的名称。
+
+#### `oo skills agents disable <agent...>`
+
+停止向指定 Agent 发布 skill，并移除 `oo` 放在其中的 skill。
+
+- 参数：一个或多个 Agent 名称。Agent 不必已安装，因此可以提前停用。
+- 会移除：该 Agent skill 目录中的内置和 registry skill(包括本地修改过的副本)，以及
+  指向 `~/.agents/skills` 中本地 skill 的链接。
+- 会保留：`~/.agents/skills` 中的副本、属于该 Agent 自己的本地 skill，以及不由 `oo`
+  管理的 skill。
+- 共享目录：如果某个未停用的 Agent 使用同一个 skill 目录，则不移除任何内容，并将该
+  Agent 报告为 `shared-directory`。
+- 选项：`--json` / `--format json` / `--show-schema-version` 控制输出。
+- 输出(JSON)：`{ excluded, results }`。`results` 的每一项包含 `agent`、`status`
+  (`completed | failed | not-installed | shared-directory`)和 `skills`，后者是
+  `{ name, status }` 数组，其中 `status` 为 `removed` 或 `failed`。
+- 退出码：未传 Agent、名称不受支持或传入 `universal` 时退出 `2`，设置不变。设置已保存
+  但部分 skill 未能移除时退出 `1`，再次运行同一命令即可完成。
+
+#### `oo skills agents enable <agent...>`
+
+重新向指定 Agent 发布 skill，并立即执行一次。
+
+- 参数：一个或多个 Agent 名称。只存在于已保存列表中的名称也可以传入，用于清除过时的
+  条目。
+- 会添加：内置 skill、已安装的 registry skill，以及指向 `~/.agents/skills` 中本地 skill
+  的链接。由 `HERMES_HOME` 或 `OPENCLAW_HOME` 指定的 home 不会得到本地 skill。
+- 内置 skill：当 `skills.bundled.auto_sync` 为 `false` 时不会添加内置 skill，请运行
+  `oo skills install` 添加。
+- 安全规则：如果同名 skill 不是预期的 oo-managed skill，或是来自其他包或其他版本的
+  registry skill，则保持不变，并报告为 `skipped`。
+- 选项：`--json` / `--format json` / `--show-schema-version` 控制输出。
+- 输出(JSON)：结构与 `disable` 相同，skill 状态为 `published`、`skipped` 和 `failed`，
+  Agent 状态为 `completed`、`failed` 和 `not-installed`。
+- 退出码：未传 Agent、名称不受支持或传入 `universal` 时退出 `2`，设置不变。设置已保存
+  但部分 skill 未能发布时退出 `1`，排除原因后再次运行同一命令即可发布其余 skill。
+  被跳过的 skill 不影响退出码。
+
 ### `oo skills auto-trigger`
 
 控制 agent 能否在用户未点名的情况下自行加载内置 skill。这是一个命令组，包含三个
@@ -2006,7 +2073,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 关闭自动触发后，skill 仍然安装着、仍可按名调用——在 Claude Code 及兼容 agent 中
 使用 `/oo`，在 Codex 中使用 `$oo`。改变的只是 agent 不再主动使用它。
 
-- 维度：设置按 skill 生效，不按 agent。一次执行即应用到所有受支持的 agent 宿主，
+- 维度：设置按 skill 生效，不按 agent。一次执行即应用到所有受支持且未用
+  `oo skills agents disable` 停用的 agent 宿主，
   各自使用该 agent 能识别的机制。
 - 持久化：选择存储在 CLI 设置文件的 `[skills.auto_trigger]` 下，跨会话保留。
 - 生效时机：该设置是 skill 发布时的输入，不是运行时开关。`off`/`on` 会立即重新
@@ -2201,7 +2269,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 会同时移除 canonical 目录：内置 skill 会移除
   `<config-dir>/skills/bundled/universal/<skill>`，已发布
   skill 会移除 `<config-dir>/skills/registry/<skill>`。
-- 会同时移除目标目录：内置和已发布 skill 会从所有已存在的受支持 Agent 目录中移除，
+- 会同时移除目标目录：内置和已发布 skill 会从所有已存在的受支持 Agent 目录中移除
+  (包括已停用的 Agent)，
   目前包括 `~/.agents/skills/<skill>`
   和 `~/.claude/skills/<skill>`，以及
   `${HERMES_HOME:-~/.hermes}/skills/<skill>`、
@@ -2239,7 +2308,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 选项：`--skill <skill>` 必填，可重复传入以同时修复多个 skill。输入会去重并
   保留原顺序。
 - 选项：`--agent <agent>` 可重复传入以指定目标 Agent。缺省时目标为**所有当前
-  可用的受支持 Agent**（与 `oo skills install` 默认范围一致）。输入会去重。
+  可用的受支持 Agent**(与 `oo skills install` 默认范围一致)，不含用
+  `oo skills agents disable` 停用的 Agent；用 `--agent` 点名时仍会修复。输入会去重。
 - 选项：`--json` / `--format json` 输出结构化 payload（见下文）。
   `--show-schema-version` 仅在 JSON 模式下生效，向 payload 顶层添加
   `schemaVersion`。

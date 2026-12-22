@@ -17,8 +17,8 @@ import {
 } from "./installed-skills.ts";
 import {
     createMissingManagedSkillHostError,
-    resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
 } from "./managed-skill-hosts.ts";
 import { loadRegistryPackageSkillInfo } from "./registry-skill-source.ts";
 import { isBundledSkillName } from "./shared.ts";
@@ -117,7 +117,7 @@ export const skillsCheckUpdateCommand: CliCommandDefinition<SkillsCheckUpdateInp
         skill: z.array(z.string()).optional(),
     }),
     handler: async (input, context) => {
-        const availableHosts = await resolveAvailableManagedSkillHosts(context.env);
+        const availableHosts = await resolveManagedSkillPublicationHosts(context);
 
         if (availableHosts.length === 0) {
             throw createMissingManagedSkillHostError(context.env);

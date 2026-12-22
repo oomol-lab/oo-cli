@@ -9,8 +9,8 @@ import { resolveBundledSkillCanonicalDirectoryPath } from "../bundled-skill-path
 import { availableBundledSkillNames } from "../embedded-assets.ts";
 import {
     createMissingManagedSkillHostError,
-    resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
 } from "../managed-skill-hosts.ts";
 import { writeBundledSkillCanonical } from "../shared.ts";
 import {
@@ -51,7 +51,7 @@ export async function publishBundledSkillsForAutoTrigger(
     context: SkillAutoTriggerPublishContext,
     autoTriggerPolicy: SkillAutoTriggerPolicy,
 ): Promise<readonly SkillAutoTriggerPublication[]> {
-    const hosts = await resolveAvailableManagedSkillHosts(context.env);
+    const hosts = await resolveManagedSkillPublicationHosts(context);
 
     if (hosts.length === 0) {
         throw createMissingManagedSkillHostError(context.env);

@@ -18,8 +18,8 @@ import {
     bundledSkillDevelopmentVersion,
 } from "./embedded-assets.ts";
 import {
-    resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
 } from "./managed-skill-hosts.ts";
 import { readSkillsDirectoryEntries } from "./managed-skill-listings.ts";
 import {
@@ -53,7 +53,9 @@ export async function synchronizeManagedSkillsForAvailableHosts(
     context: SkillSyncContext,
 ): Promise<void> {
     try {
-        const hosts = await resolveAvailableManagedSkillHosts(context.env);
+        // Reads the settings, so nothing is synchronized when they cannot be read:
+        // oo cannot tell which agents the user excluded.
+        const hosts = await resolveManagedSkillPublicationHosts(context);
 
         if (hosts.length === 0) {
             return;
@@ -74,11 +76,6 @@ export async function synchronizeManagedSkillsForAvailableHosts(
     }
 }
 
-// Settings are read here rather than by the caller so that a settings file
-// this run cannot parse fails only the bundled half. Registry synchronization
-// depends on neither the policy nor `skills.bundled.auto_sync`, and awaiting
-// the read while the caller builds its `Promise.all` array would stop it from
-// ever being started.
 async function synchronizeBundledSkills(
     hosts: readonly ManagedSkillHost[],
     context: SkillSyncContext,
@@ -392,7 +389,7 @@ async function synchronizeRegistrySkill(
     }
 }
 
-async function listCanonicalRegistrySkills(
+export async function listCanonicalRegistrySkills(
     context: Pick<SkillSyncContext, "logger" | "settingsStore">,
 ): Promise<CanonicalRegistrySkill[]> {
     const canonicalRootDirectoryPath = resolveManagedSkillCanonicalRootDirectoryPath(
