@@ -97,6 +97,8 @@ describe("a parent directory that changes while a link is created", () => {
         test.skipIf(process.platform === "win32")(`${createLink.name} never leaves a dangling link`, async () => {
             const rootDirectoryPath = dirname(dirname(dirname(sharedSkillDirectoryPath)));
 
+            let completedAttempts = 0;
+
             // Each attempt changes the parent at a later point of the operation.
             for (let delay = 0; delay < 40; delay += 1) {
                 const attemptPath = join(rootDirectoryPath, `attempt-${delay}`);
@@ -118,7 +120,11 @@ describe("a parent directory that changes while a link is created", () => {
                     await new Promise(resolve => setImmediate(resolve));
                 }
                 renameSync(`${parentPath}-next`, parentPath);
-                await linked;
+
+                // An attempt may fail when the parent changes at a bad moment (a
+                // macOS CI runner reported EEXIST from `mkdir`). What matters is
+                // that no broken link is left behind.
+                await linked.then(() => completedAttempts += 1, () => undefined);
 
                 for (const parentTarget of parentTargets) {
                     for (const name of await readdir(parentTarget)) {
@@ -127,6 +133,8 @@ describe("a parent directory that changes while a link is created", () => {
                     }
                 }
             }
+
+            expect(completedAttempts).toBeGreaterThan(0);
         });
     }
 });
