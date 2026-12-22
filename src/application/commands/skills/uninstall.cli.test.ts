@@ -1,4 +1,4 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -6,7 +6,11 @@ import { describe, expect, test } from "bun:test";
 import { createCliSandbox } from "../../../../__tests__/helpers.ts";
 import { resolveStorePaths } from "../../../adapters/store/store-path.ts";
 import { APP_NAME } from "../../config/app-config.ts";
-import { seedBundledHostSkill, seedRegistrySkill } from "./__tests__/helpers.ts";
+import {
+    readOnlyDirectoriesAreEnforced,
+    seedBundledHostSkill,
+    seedRegistrySkill,
+} from "./__tests__/helpers.ts";
 import { resolveBundledSkillCanonicalDirectoryPath } from "./bundled-skill-paths.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
@@ -36,7 +40,6 @@ async function seedBundledSkill(
     const canonicalDirectory = resolveBundledSkillCanonicalDirectoryPath(
         storePaths.settingsFilePath,
         skillName as never,
-        agent,
     );
 
     await mkdir(hostDirectory, { recursive: true });
@@ -71,6 +74,32 @@ async function seedLocalSkill(options: {
     );
 
     return { path };
+}
+
+async function initLinkedLocalSkill(
+    sandbox: Awaited<ReturnType<typeof createCliSandbox>>,
+): Promise<{ claudePath: string; universalPath: string }> {
+    const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");
+    const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+    const claudePath = resolveManagedSkillDirectoryPath(claudeHomeDirectory, "local-demo");
+
+    await mkdir(universalHomeDirectory, { recursive: true });
+    await mkdir(claudeHomeDirectory, { recursive: true });
+    await sandbox.run([
+        "skills",
+        "init",
+        "local-demo",
+        "--agent",
+        "universal",
+        "--description",
+        "Use a known workflow.",
+    ], { version: TEST_CLI_VERSION });
+    expect((await lstat(claudePath)).isSymbolicLink()).toBeTrue();
+
+    return {
+        claudePath,
+        universalPath: resolveManagedSkillDirectoryPath(universalHomeDirectory, "local-demo"),
+    };
 }
 
 describe("skills uninstall --json", () => {
@@ -143,6 +172,135 @@ describe("skills uninstall --json", () => {
             });
         }
         finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    for (const [title, outputArguments] of [
+        ["text", []],
+        ["JSON", ["--json"]],
+    ] as const) {
+        test(`${title} uninstall removes the shared copies and every link to them`, async () => {
+            const sandbox = await createCliSandbox();
+            const agentNames = ["universal", "claude", "hermes"] as const;
+            const skillNames = ["oo", "demo"] as const;
+            const skillPaths = agentNames.flatMap(agentName =>
+                skillNames.map(skillName => resolveManagedSkillDirectoryPath(
+                    resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                    skillName,
+                )),
+            );
+
+            try {
+                await seedRegistrySkill({
+                    sandbox,
+                    skillName: "demo",
+                    packageName: "@alice/demo",
+                    version: "1.0.0",
+                });
+
+                for (const agentName of agentNames) {
+                    await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName), {
+                        recursive: true,
+                    });
+                }
+
+                // Startup synchronization publishes the registry skill as well.
+                await sandbox.run(["skills", "install", "oo"], { version: TEST_CLI_VERSION });
+
+                for (const skillPath of skillPaths) {
+                    await expect(stat(skillPath)).resolves.toBeDefined();
+                }
+
+                const result = await sandbox.run(
+                    ["skills", "uninstall", ...skillNames, ...outputArguments],
+                    { version: TEST_CLI_VERSION },
+                );
+
+                expect(result.exitCode).toBe(0);
+
+                // `lstat` also sees a link whose target is gone.
+                for (const skillPath of skillPaths) {
+                    await expect(lstat(skillPath)).rejects.toMatchObject({ code: "ENOENT" });
+                }
+
+                if (title === "JSON") {
+                    const payload = JSON.parse(result.stdout) as {
+                        skills: Array<{ targets: Array<{ agentId: string; status: string }> }>;
+                    };
+
+                    for (const skill of payload.skills) {
+                        expect(skill.targets.map(target => [target.agentId, target.status]))
+                            .toEqual(agentNames.map(agentName => [agentName, "removed"]));
+                    }
+                }
+            }
+            finally {
+                await sandbox.cleanup();
+            }
+        });
+    }
+
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("keeps the shared copies when a link to them cannot be removed", async () => {
+        const sandbox = await createCliSandbox();
+        const agentNames = ["universal", "claude", "hermes"] as const;
+        const skillNames = ["oo", "demo", "local-demo"] as const;
+        const claudeSkillsDirectory = join(
+            resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"),
+            "skills",
+        );
+
+        try {
+            await seedRegistrySkill({
+                sandbox,
+                skillName: "demo",
+                packageName: "@alice/demo",
+                version: "1.0.0",
+            });
+
+            for (const agentName of agentNames) {
+                await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName), {
+                    recursive: true,
+                });
+            }
+
+            await sandbox.run(["skills", "install", "oo"], { version: TEST_CLI_VERSION });
+            await initLinkedLocalSkill(sandbox);
+            await chmod(claudeSkillsDirectory, 0o555);
+
+            const result = await sandbox.run(
+                ["skills", "uninstall", ...skillNames, "--json"],
+                { version: TEST_CLI_VERSION },
+            );
+            const payload = JSON.parse(result.stdout) as {
+                skills: Array<{
+                    error?: { code: string };
+                    skillId: string;
+                    status: string;
+                    targets: Array<{ agentId: string; status: string }>;
+                }>;
+            };
+
+            expect(result.exitCode).toBe(1);
+            expect(payload.skills.map(skill => skill.skillId).toSorted())
+                .toEqual([...skillNames].toSorted());
+
+            for (const skill of payload.skills) {
+                expect(skill).toMatchObject({
+                    error: { code: "remove_failed" },
+                    status: "failed",
+                });
+                expect(Object.fromEntries(
+                    skill.targets.map(target => [target.agentId, target.status]),
+                )).toEqual({ claude: "failed", hermes: "removed", universal: "skipped" });
+                // The link still leads to a skill.
+                await expect(stat(join(claudeSkillsDirectory, skill.skillId, "SKILL.md")))
+                    .resolves
+                    .toBeDefined();
+            }
+        }
+        finally {
+            await chmod(claudeSkillsDirectory, 0o755);
             await sandbox.cleanup();
         }
     });
@@ -266,6 +424,121 @@ describe("skills uninstall --json", () => {
             await sandbox.cleanup();
         }
     });
+
+    for (const agentArguments of [[], ["--agent", "universal"]]) {
+        test(`local skill uninstall ${agentArguments.join(" ")} removes the skill and every link to it`, async () => {
+            const sandbox = await createCliSandbox();
+
+            try {
+                const { claudePath, universalPath } = await initLinkedLocalSkill(sandbox);
+                const result = await sandbox.run(
+                    ["skills", "uninstall", "local-demo", ...agentArguments, "--json"],
+                    { version: TEST_CLI_VERSION },
+                );
+
+                expect(result.exitCode).toBe(0);
+                expect(JSON.parse(result.stdout).skills[0]).toMatchObject({
+                    kind: "local",
+                    status: "removed",
+                    targets: [
+                        { agentId: "universal", path: universalPath, status: "removed" },
+                        { agentId: "claude", path: claudePath, status: "removed" },
+                    ],
+                });
+                for (const path of [claudePath, universalPath]) {
+                    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+                }
+            }
+            finally {
+                await sandbox.cleanup();
+            }
+        });
+    }
+
+    test("text uninstall of a linked local skill reports every removed path", async () => {
+        const sandbox = await createCliSandbox();
+
+        try {
+            const { claudePath, universalPath } = await initLinkedLocalSkill(sandbox);
+            const result = await sandbox.run(
+                ["skills", "uninstall", "local-demo"],
+                { version: TEST_CLI_VERSION },
+            );
+
+            expect(result.exitCode).toBe(0);
+            expect(result.stdout).toBe([
+                `Removed skill local-demo from ${universalPath}.`,
+                `Removed skill local-demo from ${claudePath}.`,
+                "",
+            ].join("\n"));
+            await expect(lstat(claudePath)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("local skill uninstall with a linked --agent removes only that link", async () => {
+        const sandbox = await createCliSandbox();
+
+        try {
+            const { claudePath, universalPath } = await initLinkedLocalSkill(sandbox);
+            const result = await sandbox.run(
+                ["skills", "uninstall", "local-demo", "--agent", "claude", "--json"],
+                { version: TEST_CLI_VERSION },
+            );
+
+            expect(result.exitCode).toBe(0);
+            await expect(lstat(claudePath)).rejects.toMatchObject({ code: "ENOENT" });
+            await expect(stat(join(universalPath, "SKILL.md"))).resolves.toBeDefined();
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    for (const [agentName, exitCode] of [["claude", 0], ["universal", 1]] as const) {
+        test.skipIf(!readOnlyDirectoriesAreEnforced)(`local skill uninstall --agent ${agentName} with an unlistable other agent exits ${exitCode}`, async () => {
+            const sandbox = await createCliSandbox();
+            const hermesSkillsDirectory = join(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, "hermes"),
+                "skills",
+            );
+
+            try {
+                await seedLocalSkill({ sandbox, skillName: "local-demo", agent: agentName });
+                await mkdir(hermesSkillsDirectory, { recursive: true });
+                await chmod(hermesSkillsDirectory, 0o111);
+
+                const result = await sandbox.run(
+                    ["skills", "uninstall", "local-demo", "--agent", agentName, "--json"],
+                    { version: TEST_CLI_VERSION },
+                );
+                const skillStat = lstat(resolveManagedSkillDirectoryPath(
+                    resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                    "local-demo",
+                ));
+
+                expect(result.exitCode).toBe(exitCode);
+
+                // Only the shared copy can have a link in the unlistable directory.
+                if (agentName === "universal") {
+                    expect(JSON.parse(result.stdout).skills[0]).toMatchObject({
+                        error: { code: "remove_failed" },
+                        kind: "local",
+                    });
+                    await expect(skillStat).resolves.toBeDefined();
+                }
+                else {
+                    await expect(skillStat).rejects.toMatchObject({ code: "ENOENT" });
+                }
+            }
+            finally {
+                await chmod(hermesSkillsDirectory, 0o755);
+                await sandbox.cleanup();
+            }
+        });
+    }
 
     test("local skill uninstall with --agent removes it", async () => {
         const sandbox = await createCliSandbox();

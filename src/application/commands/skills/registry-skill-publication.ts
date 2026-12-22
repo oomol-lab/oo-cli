@@ -7,10 +7,7 @@ import type { RegistrySkillSummary } from "./registry-skill-source.ts";
 import { cp, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { CliUserError } from "../../contracts/cli.ts";
-import {
-    publishBundledSkillInstallation,
-    removePath,
-} from "./bundled-skill-filesystem.ts";
+import { removePath } from "./bundled-skill-filesystem.ts";
 import {
     writeManagedSkillMetadata,
 } from "./managed-skill-metadata.ts";
@@ -20,6 +17,10 @@ import {
 import { requireExtractedRegistrySkillDirectory } from "./registry-skill-archive.ts";
 import { rewriteInstalledRegistrySkillMarkdown } from "./registry-skill-markdown.ts";
 import { readSkillDirectoryState } from "./skill-directory-state.ts";
+import {
+    publishSkillInstallation,
+    sortSharedInstallationsFirst,
+} from "./skill-publication.ts";
 
 export interface PreparedRegistrySkillPublication {
     canonicalSkillDirectoryPath: string;
@@ -88,19 +89,19 @@ export async function publishPreparedRegistrySkillPublication(
 ): Promise<RegistrySkillPublicationResult[]> {
     // Callers are expected to call validateRegistrySkillPublicationTargets
     // beforehand so the conflict warning fires exactly once per host.
-    return Promise.all(
-        preparedPublication.hostInstallations.map(async (installation) => {
-            await publishBundledSkillInstallation({
-                canonicalSkillDirectoryPath: preparedPublication.canonicalSkillDirectoryPath,
-                installedSkillDirectoryPath: installation.installedSkillDirectoryPath,
-            });
+    for (const installation of sortSharedInstallationsFirst(
+        preparedPublication.hostInstallations,
+    )) {
+        await publishSkillInstallation({
+            canonicalSkillDirectoryPath: preparedPublication.canonicalSkillDirectoryPath,
+            installation,
+        });
+    }
 
-            return {
-                agentName: installation.agentName,
-                path: installation.installedSkillDirectoryPath,
-            };
-        }),
-    );
+    return preparedPublication.hostInstallations.map(installation => ({
+        agentName: installation.agentName,
+        path: installation.installedSkillDirectoryPath,
+    }));
 }
 
 export async function validateRegistrySkillPublicationTargets(options: {

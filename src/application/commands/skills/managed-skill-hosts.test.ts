@@ -5,7 +5,11 @@ import { describe, expect, test } from "bun:test";
 
 import { createTemporaryDirectory } from "../../../../__tests__/helpers.ts";
 import { createDirectorySymbolicLinkForTest } from "./__tests__/helpers.ts";
-import { resolveAvailableManagedSkillHosts } from "./managed-skill-hosts.ts";
+import {
+    resolveAvailableManagedSkillHosts,
+    resolveManagedSkillHost,
+    resolveManagedSkillHostInstallations,
+} from "./managed-skill-hosts.ts";
 
 describe("resolveAvailableManagedSkillHosts", () => {
     test("always includes the universal host even when its home directory does not exist", async () => {
@@ -158,6 +162,90 @@ describe("resolveAvailableManagedSkillHosts", () => {
             const hosts = await resolveAvailableManagedSkillHosts(hostSandbox.env);
 
             expect(hosts).toEqual([]);
+        }
+        finally {
+            await hostSandbox.cleanup();
+        }
+    });
+
+    test("points every other host at the universal skills directory", async () => {
+        const hostSandbox = await createManagedSkillHostSandbox();
+        const rootDirectory = hostSandbox.rootDirectory;
+
+        try {
+            await mkdir(join(rootDirectory, ".claude"), { recursive: true });
+
+            const hosts = await resolveAvailableManagedSkillHosts(hostSandbox.env);
+            const installations = resolveManagedSkillHostInstallations(hosts, "demo");
+
+            expect(installations.map(installation => [
+                installation.agentName,
+                installation.sharedSkillDirectoryPath,
+            ])).toEqual([
+                ["universal", undefined],
+                ["claude", join(rootDirectory, ".agents", "skills", "demo")],
+            ]);
+        }
+        finally {
+            await hostSandbox.cleanup();
+        }
+    });
+
+    test("does not link a host that reads the universal skills directory itself", async () => {
+        const hostSandbox = await createManagedSkillHostSandbox();
+        const rootDirectory = hostSandbox.rootDirectory;
+
+        try {
+            await mkdir(join(rootDirectory, ".agents", "skills"), { recursive: true });
+            await mkdir(join(rootDirectory, ".claude"), { recursive: true });
+            await createDirectorySymbolicLinkForTest(
+                join(rootDirectory, ".agents", "skills"),
+                join(rootDirectory, ".claude", "skills"),
+            );
+
+            const hosts = await resolveAvailableManagedSkillHosts(hostSandbox.env);
+
+            expect(hosts).toEqual([{
+                agentName: "claude",
+                homeDirectory: join(rootDirectory, ".claude"),
+            }]);
+        }
+        finally {
+            await hostSandbox.cleanup();
+        }
+    });
+
+    test("does not link a directory that a relocated home shares with another agent", async () => {
+        const hostSandbox = await createManagedSkillHostSandbox();
+        const claudeHomeDirectory = join(hostSandbox.rootDirectory, ".claude");
+
+        try {
+            await mkdir(claudeHomeDirectory, { recursive: true });
+
+            const env = { ...hostSandbox.env, HERMES_HOME: claudeHomeDirectory };
+            const claudeHost = { agentName: "claude" as const, homeDirectory: claudeHomeDirectory };
+
+            expect(await resolveAvailableManagedSkillHosts(env)).toContainEqual(claudeHost);
+            await expect(resolveManagedSkillHost(env, "claude")).resolves.toEqual(claudeHost);
+        }
+        finally {
+            await hostSandbox.cleanup();
+        }
+    });
+
+    test("does not link hosts when the universal skills directory cannot be used", async () => {
+        const hostSandbox = await createManagedSkillHostSandbox();
+        const rootDirectory = hostSandbox.rootDirectory;
+
+        try {
+            await mkdir(join(rootDirectory, ".agents"), { recursive: true });
+            await Bun.write(join(rootDirectory, ".agents", "skills"), "not a directory\n");
+            await mkdir(join(rootDirectory, ".claude"), { recursive: true });
+
+            await expect(resolveAvailableManagedSkillHosts(hostSandbox.env)).resolves.toEqual([{
+                agentName: "claude",
+                homeDirectory: join(rootDirectory, ".claude"),
+            }]);
         }
         finally {
             await hostSandbox.cleanup();

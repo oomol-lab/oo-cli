@@ -1,7 +1,7 @@
 import type { CliCommandDefinition, CliExecutionContext } from "../../contracts/cli.ts";
 import type { AuthAccount } from "../../schemas/auth.ts";
 import type { InstalledSkill } from "./installed-skills.ts";
-import type { ManagedSkillHost } from "./managed-skill-hosts.ts";
+import type { ManagedSkillHost, ManagedSkillHostInstallation } from "./managed-skill-hosts.ts";
 import type { RegistryPackageSkillInfo } from "./registry-skill-source.ts";
 
 import { z } from "zod";
@@ -366,13 +366,16 @@ async function checkRegistrySkill(
 }
 
 async function isEverythingCurrent(
-    hostInstallations: readonly { installedSkillDirectoryPath: string }[],
+    hostInstallations: readonly ManagedSkillHostInstallation[],
     packageName: string,
     latestVersion: string,
 ): Promise<boolean> {
     const targetStates = await Promise.all(
         hostInstallations.map(installation =>
-            readSkillDirectoryState(installation.installedSkillDirectoryPath),
+            readSkillDirectoryState(
+                installation.installedSkillDirectoryPath,
+                installation.sharedSkillDirectoryPath,
+            ),
         ),
     );
 

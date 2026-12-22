@@ -1,9 +1,10 @@
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { chmod, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
 import { createCliSandbox } from "../../../../__tests__/helpers.ts";
+import { readOnlyDirectoriesAreEnforced } from "./__tests__/helpers.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import { resolveManagedSkillDirectoryPath } from "./managed-skill-paths.ts";
 import {
@@ -66,8 +67,11 @@ describe("skills adopt command", () => {
                 "vpn-profile-compiler",
             );
 
+            const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+
             await Promise.all([
                 mkdir(universalHomeDirectory, { recursive: true }),
+                mkdir(claudeHomeDirectory, { recursive: true }),
                 mkdir(sourceDirectoryPath, { recursive: true }),
             ]);
             await Bun.write(join(sourceDirectoryPath, "compile.ts"), "export {};\n");
@@ -100,6 +104,44 @@ describe("skills adopt command", () => {
                 "name: vpn-profile-compiler\n",
             );
             await expect(stat(join(sourceDirectoryPath, "compile.ts"))).resolves.toBeDefined();
+            expect(await realpath(resolveManagedSkillDirectoryPath(
+                claudeHomeDirectory,
+                "vpn-profile-compiler",
+            ))).toBe(await realpath(targetDirectoryPath));
+        });
+    });
+
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("adopts a skill for one agent when the shared home cannot be read", async () => {
+        await withCliSandbox(async (sandbox) => {
+            const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+            const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");
+            const sourceDirectoryPath = join(sandbox.cwd, "claude-skill");
+
+            await mkdir(claudeHomeDirectory, { recursive: true });
+            await mkdir(universalHomeDirectory, { recursive: true });
+            await mkdir(sourceDirectoryPath);
+            await chmod(universalHomeDirectory, 0o000);
+
+            try {
+                const result = await sandbox.run([
+                    "skills",
+                    "adopt",
+                    sourceDirectoryPath,
+                    "--agent",
+                    "claude",
+                    "--description",
+                    "Use a known package workflow.",
+                ]);
+
+                expect(result.exitCode).toBe(0);
+                await expect(stat(join(
+                    resolveManagedSkillDirectoryPath(claudeHomeDirectory, "claude-skill"),
+                    "SKILL.md",
+                ))).resolves.toBeDefined();
+            }
+            finally {
+                await chmod(universalHomeDirectory, 0o755);
+            }
         });
     });
 

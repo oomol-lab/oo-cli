@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, test } from "bun:test";
@@ -15,7 +15,10 @@ import {
     useTemporaryDirectoryCleanup,
 } from "../../../../__tests__/helpers.ts";
 import { createTranslator } from "../../../i18n/translator.ts";
-import { createSymbolicLinkForTest } from "./__tests__/helpers.ts";
+import {
+    createDirectorySymbolicLinkForTest,
+    createSymbolicLinkForTest,
+} from "./__tests__/helpers.ts";
 import {
     convertSkillDirectoryToPackage,
     publishConvertedSkillPackage,
@@ -339,6 +342,47 @@ describe("skill package conversion", () => {
             "metadata-skill",
             ".oo-metadata.json",
         ));
+    });
+
+    test("packages the content behind a linked skill directory", async () => {
+        const sourceDirectoryPath = await createTemporaryDirectory("linked-skill");
+        const packageRootDirectoryPath = await createTemporaryDirectory("linked-package");
+        const agentDirectoryPath = await createTemporaryDirectory("linked-agent");
+        const linkedSkillDirectoryPath = join(agentDirectoryPath, "linked-skill");
+
+        cleanup.track(sourceDirectoryPath);
+        cleanup.track(packageRootDirectoryPath);
+        cleanup.track(agentDirectoryPath);
+
+        await writeSkillFile(sourceDirectoryPath, [
+            "---",
+            "name: linked-skill",
+            "description: Use a known package workflow.",
+            "---",
+            "",
+            "# Linked",
+            "",
+        ].join("\n"));
+        await createDirectorySymbolicLinkForTest(sourceDirectoryPath, linkedSkillDirectoryPath);
+
+        await convertSkillDirectoryToPackage({
+            packageName: "@alice/linked-skill",
+            packageRootDirectoryPath,
+            skillDirectoryPath: linkedSkillDirectoryPath,
+            skillId: "linked-skill",
+            version: "0.0.1",
+        });
+
+        const packagedSkillDirectoryPath = join(
+            packageRootDirectoryPath,
+            "package",
+            "skills",
+            "linked-skill",
+        );
+
+        expect((await lstat(packagedSkillDirectoryPath)).isSymbolicLink()).toBeFalse();
+        expect(await readFile(join(packagedSkillDirectoryPath, "SKILL.md"), "utf8"))
+            .toContain("# Linked");
     });
 
     test("uses source gitignore rules when converting a skill package", async () => {

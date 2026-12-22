@@ -2,11 +2,13 @@ import type { Stats } from "node:fs";
 import type { BundledSkillAgentName } from "./managed-skill-agents.ts";
 
 import { lstat, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { CliUserError } from "../../contracts/cli.ts";
 import { isFileMissingError, isPathMissingError } from "../../shared/fs-errors.ts";
 import { directoryExists } from "./bundled-skill-observation.ts";
 import {
     availableBundledSkillAgentNames,
+    readExplicitManagedSkillAgentHomeDirectory,
     readManagedSkillAgent,
     resolveManagedSkillAgentHomeDirectory,
 } from "./managed-skill-agents.ts";
@@ -18,44 +20,147 @@ import {
 export interface ManagedSkillHost {
     agentName: BundledSkillAgentName;
     homeDirectory: string;
+    /**
+     * The universal `~/.agents/skills` directory this host links its skills
+     * to. Absent when the host reads that directory itself, when the user
+     * moved its home through an environment variable, or when the directory
+     * cannot be used; such a host receives real copies.
+     */
+    sharedSkillsDirectoryPath?: string;
 }
 
 export interface ManagedSkillHostInstallation extends ManagedSkillHost {
     installedSkillDirectoryPath: string;
+    sharedSkillDirectoryPath?: string;
 }
 
+export const sharedSkillHostAgentName = "universal" satisfies BundledSkillAgentName;
+
+/**
+ * Lists the hosts skills can be published into. A host that cannot be inspected
+ * (for example a home without search permission) fails the whole call, unless
+ * `onHostError` is given: the host is then reported there and left out.
+ */
 export async function resolveAvailableManagedSkillHosts(
     env: Record<string, string | undefined>,
+    options: {
+        onHostError?: (agentName: BundledSkillAgentName, error: unknown) => void;
+    } = {},
 ): Promise<ManagedSkillHost[]> {
     const hosts = await Promise.all(
         availableBundledSkillAgentNames.map(async (agentName) => {
-            const homeDirectory = resolveManagedSkillAgentHomeDirectory(env, agentName);
+            try {
+                return await readAvailableManagedSkillHost(env, agentName);
+            }
+            catch (error) {
+                if (options.onHostError === undefined) {
+                    throw error;
+                }
 
-            // Always-provision hosts (the universal `~/.agents` host) are treated
-            // as available even when their home directory does not exist yet; the
-            // directory is created when skills are materialized. Every other host
-            // is only available once its home directory is present on disk.
-            if (
-                !readManagedSkillAgent(agentName).alwaysProvision
-                && !(await directoryExists(homeDirectory))
-            ) {
+                options.onHostError(agentName, error);
+
                 return undefined;
             }
-
-            if (!(await isManagedSkillsDirectoryProvisionable(homeDirectory))) {
-                return undefined;
-            }
-
-            return {
-                agentName,
-                homeDirectory,
-            } satisfies ManagedSkillHost;
         }),
     );
 
-    return collapseAliasedManagedSkillHosts(
+    const availableHosts = await collapseAliasedManagedSkillHosts(
         hosts.filter(host => host !== undefined),
     );
+
+    return await Promise.all(
+        availableHosts.map(host => withSharedSkillsDirectory(host, env)),
+    );
+}
+
+async function readAvailableManagedSkillHost(
+    env: Record<string, string | undefined>,
+    agentName: BundledSkillAgentName,
+): Promise<ManagedSkillHost | undefined> {
+    const homeDirectory = resolveManagedSkillAgentHomeDirectory(env, agentName);
+
+    // Always-provision hosts (the universal `~/.agents` host) are treated as
+    // available even when their home directory does not exist yet; the directory
+    // is created when skills are materialized. Every other host is only
+    // available once its home directory is present on disk.
+    if (
+        !readManagedSkillAgent(agentName).alwaysProvision
+        && !(await directoryExists(homeDirectory))
+    ) {
+        return undefined;
+    }
+
+    if (!(await isManagedSkillsDirectoryProvisionable(homeDirectory))) {
+        return undefined;
+    }
+
+    return { agentName, homeDirectory };
+}
+
+export async function resolveManagedSkillHost(
+    env: Record<string, string | undefined>,
+    agentName: BundledSkillAgentName,
+): Promise<ManagedSkillHost> {
+    return await withSharedSkillsDirectory(
+        {
+            agentName,
+            homeDirectory: resolveManagedSkillAgentHomeDirectory(env, agentName),
+        },
+        env,
+    );
+}
+
+async function withSharedSkillsDirectory(
+    host: ManagedSkillHost,
+    env: Record<string, string | undefined>,
+): Promise<ManagedSkillHost> {
+    const hostIdentity = await resolveManagedSkillsDirectoryIdentity(host.homeDirectory);
+
+    if (await isRelocatedSkillsDirectory(env, hostIdentity)) {
+        return host;
+    }
+
+    const sharedHomeDirectory = resolveManagedSkillAgentHomeDirectory(
+        env,
+        sharedSkillHostAgentName,
+    );
+
+    if (!(await isManagedSkillsDirectoryProvisionable(sharedHomeDirectory))) {
+        return host;
+    }
+
+    return hostIdentity === await resolveManagedSkillsDirectoryIdentity(sharedHomeDirectory)
+        ? host
+        : {
+                ...host,
+                sharedSkillsDirectoryPath: resolveManagedSkillsDirectoryPath(
+                    sharedHomeDirectory,
+                ),
+            };
+}
+
+// A home the user moved through an environment variable is often a volume that
+// outlives or is mounted without the user's home directory. A link into
+// `~/.agents` would then dangle, and some agents abort their whole skill scan on
+// a dangling link. The directory is what matters, not the agent asked about:
+// another agent can share it and be the one that is reported for it.
+async function isRelocatedSkillsDirectory(
+    env: Record<string, string | undefined>,
+    skillsDirectoryIdentity: string,
+): Promise<boolean> {
+    for (const agentName of availableBundledSkillAgentNames) {
+        const homeDirectory = readExplicitManagedSkillAgentHomeDirectory(env, agentName);
+
+        if (
+            homeDirectory !== undefined
+            && await resolveManagedSkillsDirectoryIdentity(homeDirectory)
+            === skillsDirectoryIdentity
+        ) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 // Every publication starts by creating the host's skills directory, so a host
@@ -101,9 +206,9 @@ async function isManagedSkillsDirectoryProvisionable(
 // directory twice — concurrently, so one copy fails with EEXIST while the
 // other is still writing. Hosts are therefore collapsed by the real path of
 // their skills directory. The always-provisioned universal host yields to a
-// concrete agent sharing its directory, because skill content is rendered per
-// agent and the concrete agent's rendering is the more specific one; otherwise
-// the first host in agent declaration order is kept.
+// concrete agent sharing its directory, because the concrete agent is the name
+// the user recognizes in reports; otherwise the first host in agent declaration
+// order is kept.
 async function collapseAliasedManagedSkillHosts(
     hosts: readonly ManagedSkillHost[],
 ): Promise<ManagedSkillHost[]> {
@@ -181,6 +286,14 @@ export function resolveManagedSkillHostInstallation(
             host.homeDirectory,
             skillName,
         ),
+        ...host.sharedSkillsDirectoryPath === undefined
+            ? {}
+            : {
+                    sharedSkillDirectoryPath: join(
+                        host.sharedSkillsDirectoryPath,
+                        skillName,
+                    ),
+                },
     };
 }
 

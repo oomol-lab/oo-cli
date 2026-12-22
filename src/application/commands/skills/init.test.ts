@@ -1,9 +1,23 @@
-import { lstat, mkdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import {
+    chmod,
+    lstat,
+    mkdir,
+    readFile,
+    readlink,
+    realpath,
+    rmdir,
+    stat,
+    writeFile,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
 import { createCliSandbox } from "../../../../__tests__/helpers.ts";
+import {
+    createDirectorySymbolicLinkForTest,
+    readOnlyDirectoriesAreEnforced,
+} from "./__tests__/helpers.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveManagedSkillDirectoryPath,
@@ -385,29 +399,24 @@ describe("skills init command", () => {
         }
     });
 
-    test("does not copy a new local skill to other agents", async () => {
+    test("links a new universal skill into the other agents without touching existing names", async () => {
         const sandbox = await createCliSandbox();
-        const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");
-        const codeBuddyHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "codebuddy");
-        const universalSkillDirectoryPath = resolveManagedSkillDirectoryPath(
-            universalHomeDirectory,
-            "single-agent-skill",
-        );
-        const codeBuddySkillDirectoryPath = resolveManagedSkillDirectoryPath(
-            codeBuddyHomeDirectory,
-            "single-agent-skill",
-        );
+        const [universalPath, claudePath, hermesPath] = (["universal", "claude", "hermes"] as const)
+            .map(agentName => resolveManagedSkillDirectoryPath(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                "shared-skill",
+            )) as [string, string, string];
 
         try {
-            await Promise.all([
-                mkdir(universalHomeDirectory, { recursive: true }),
-                mkdir(codeBuddyHomeDirectory, { recursive: true }),
-            ]);
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal"));
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"));
+            await mkdir(hermesPath, { recursive: true });
+            await writeFile(join(hermesPath, "SKILL.md"), "mine\n");
 
             const result = await sandbox.run([
                 "skills",
                 "init",
-                "single-agent-skill",
+                "shared-skill",
                 "--agent",
                 "universal",
                 "--description",
@@ -415,12 +424,144 @@ describe("skills init command", () => {
             ]);
 
             expect(result.exitCode).toBe(0);
-            expect(await readFile(join(universalSkillDirectoryPath, ".oo-metadata.json"), "utf8")).toBe(
-                renderSkillMetadataJson(createLocalSkillMetadata()),
+            expect(result.stdout).toBe(
+                `Initialized skill shared-skill at ${universalPath}.\n`,
             );
-            await expect(stat(codeBuddySkillDirectoryPath)).rejects.toMatchObject({
-                code: "ENOENT",
-            });
+            expect((await lstat(claudePath)).isSymbolicLink()).toBeTrue();
+            expect(await realpath(claudePath)).toBe(await realpath(universalPath));
+            expect((await lstat(hermesPath)).isSymbolicLink()).toBeFalse();
+            expect(await readFile(join(hermesPath, "SKILL.md"), "utf8")).toBe("mine\n");
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("does not replace an entry that already occupies the skill name", async () => {
+        const sandbox = await createCliSandbox();
+        const claudePath = resolveManagedSkillDirectoryPath(
+            resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"),
+            "shared-skill",
+        );
+        const removedPath = join(sandbox.cwd, "removed");
+
+        try {
+            await mkdir(dirname(claudePath), { recursive: true });
+            await mkdir(removedPath);
+            await createDirectorySymbolicLinkForTest(removedPath, claudePath);
+            await rmdir(removedPath);
+
+            // The link has no target, so it reads as missing while the name is taken.
+            const target = await readlink(claudePath);
+            const result = await sandbox.run([
+                "skills",
+                "init",
+                "shared-skill",
+                "--agent",
+                "universal",
+                "--description",
+                "Use a known package workflow.",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            expect(await readlink(claudePath)).toBe(target);
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("creates and links a skill when another agent home cannot be read", async () => {
+        const sandbox = await createCliSandbox();
+        const [universalPath, claudePath] = (["universal", "claude"] as const)
+            .map(agentName => resolveManagedSkillDirectoryPath(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                "shared-skill",
+            )) as [string, string];
+        const hermesHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "hermes");
+
+        try {
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal"));
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"));
+            await mkdir(hermesHomeDirectory);
+            await chmod(hermesHomeDirectory, 0o000);
+
+            const result = await sandbox.run([
+                "skills",
+                "init",
+                "shared-skill",
+                "--agent",
+                "universal",
+                "--description",
+                "Use a known package workflow.",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            expect(await realpath(claudePath)).toBe(await realpath(universalPath));
+        }
+        finally {
+            await chmod(hermesHomeDirectory, 0o755);
+            await sandbox.cleanup();
+        }
+    });
+
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("creates a skill for one agent when the shared home cannot be read", async () => {
+        const sandbox = await createCliSandbox();
+        const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+        const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");
+
+        try {
+            await mkdir(claudeHomeDirectory, { recursive: true });
+            await mkdir(universalHomeDirectory, { recursive: true });
+            await chmod(universalHomeDirectory, 0o000);
+
+            const result = await sandbox.run([
+                "skills",
+                "init",
+                "claude-skill",
+                "--agent",
+                "claude",
+                "--description",
+                "Use a known package workflow.",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            await expect(stat(join(
+                resolveManagedSkillDirectoryPath(claudeHomeDirectory, "claude-skill"),
+                "SKILL.md",
+            ))).resolves.toBeDefined();
+        }
+        finally {
+            await chmod(universalHomeDirectory, 0o755);
+            await sandbox.cleanup();
+        }
+    });
+
+    test("keeps a skill created for one agent out of the other agents", async () => {
+        const sandbox = await createCliSandbox();
+
+        try {
+            for (const agentName of ["universal", "claude", "codebuddy"] as const) {
+                await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName));
+            }
+
+            const result = await sandbox.run([
+                "skills",
+                "init",
+                "single-agent-skill",
+                "--agent",
+                "claude",
+                "--description",
+                "Use a known package workflow.",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            for (const agentName of ["universal", "codebuddy"] as const) {
+                await expect(lstat(resolveManagedSkillDirectoryPath(
+                    resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                    "single-agent-skill",
+                ))).rejects.toMatchObject({ code: "ENOENT" });
+            }
         }
         finally {
             await sandbox.cleanup();

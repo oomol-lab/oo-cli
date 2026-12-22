@@ -111,16 +111,24 @@ export function resolveManagedSkillAgentHomeDirectory(
     env: Record<string, string | undefined>,
     agentName: BundledSkillAgentName,
 ): string {
-    const agent = readManagedSkillAgent(agentName);
-    const explicitHomeDirectory = agent.homeEnvVar === undefined
-        ? undefined
-        : env[agent.homeEnvVar]?.trim();
+    return readExplicitManagedSkillAgentHomeDirectory(env, agentName)
+        ?? join(
+            resolveHomeDirectory(env),
+            readManagedSkillAgent(agentName).homeDirectoryName,
+        );
+}
 
-    if (explicitHomeDirectory !== undefined && explicitHomeDirectory !== "") {
-        return explicitHomeDirectory;
-    }
+// The home directory the user chose through the agent's own environment
+// variable, such as `HERMES_HOME`. Undefined when the agent has no such
+// variable or it is unset.
+export function readExplicitManagedSkillAgentHomeDirectory(
+    env: Record<string, string | undefined>,
+    agentName: BundledSkillAgentName,
+): string | undefined {
+    const { homeEnvVar } = readManagedSkillAgent(agentName);
+    const homeDirectory = homeEnvVar === undefined ? "" : env[homeEnvVar]?.trim();
 
-    return join(resolveHomeDirectory(env), agent.homeDirectoryName);
+    return homeDirectory === "" ? undefined : homeDirectory;
 }
 
 export function readManagedSkillAgentLabel(

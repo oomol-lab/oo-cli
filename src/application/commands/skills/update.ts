@@ -550,7 +550,10 @@ async function isRegistrySkillCurrentInAllHosts(
     );
     const targetStates = await Promise.all(
         hostInstallations.map(installation =>
-            readSkillDirectoryState(installation.installedSkillDirectoryPath),
+            readSkillDirectoryState(
+                installation.installedSkillDirectoryPath,
+                installation.sharedSkillDirectoryPath,
+            ),
         ),
     );
 
@@ -850,6 +853,7 @@ async function runGroupUpdateJson(
                 canonicalPath,
                 state: await readSkillDirectoryState(
                     installation.installedSkillDirectoryPath,
+                    installation.sharedSkillDirectoryPath,
                 ),
             } satisfies HostVersionState)),
         );

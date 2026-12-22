@@ -4,7 +4,7 @@ import type { AuthAccount } from "../../schemas/auth.ts";
 import type { SkillMarkdownMatter } from "./skill-frontmatter.ts";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { join, posix, relative, sep } from "node:path";
 import process from "node:process";
 import { gzipSync } from "node:zlib";
@@ -127,6 +127,9 @@ export async function convertSkillDirectoryToPackage(
         skillDirectoryPath: options.skillDirectoryPath,
         skillId: options.skillId,
     });
+    // An agent's skill directory is usually a link to the shared copy. Copying
+    // the link itself would leave nothing but a symlink in the package.
+    const sourceSkillDirectoryPath = await realpath(options.skillDirectoryPath);
     const packageMetadata: PackageMetadataFile = {
         description: skillMetadata.description,
         displayName: skillMetadata.displayName,
@@ -146,9 +149,9 @@ export async function convertSkillDirectoryToPackage(
 
     await rm(packageDirectoryPath, { force: true, recursive: true });
     await mkdir(packageSkillsDirectoryPath, { recursive: true });
-    await cp(options.skillDirectoryPath, packageSkillDirectoryPath, {
+    await cp(sourceSkillDirectoryPath, packageSkillDirectoryPath, {
         filter: async (sourcePath) => {
-            const sourceRelativePath = relative(options.skillDirectoryPath, sourcePath);
+            const sourceRelativePath = relative(sourceSkillDirectoryPath, sourcePath);
 
             if (sourceRelativePath === "") {
                 return true;

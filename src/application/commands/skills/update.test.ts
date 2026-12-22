@@ -334,7 +334,7 @@ describe("skills update command", () => {
         }
     });
 
-    test("updates a published managed skill by copying to the host target", async () => {
+    test("updates the shared copy of a published managed skill and links the host to it", async () => {
         const sandbox = await createCliSandbox();
         const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");
         const hermesHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "hermes");
@@ -399,7 +399,7 @@ describe("skills update command", () => {
             expect(result.exitCode).toBe(0);
             expect(result.stderr).toBe("");
             // The universal host is always provisioned, so the skill is also
-            // copied into ~/.agents in addition to the hermes host target.
+            // published into ~/.agents, which the hermes host target links to.
             expect(result.stdout).toBe(
                 [
                     `Updated skill chatgpt to ${universalInstalledSkillDirectoryPath}.`,
@@ -407,10 +407,13 @@ describe("skills update command", () => {
                     "",
                 ].join("\n"),
             );
-            expect(await realpath(installedSkillDirectoryPath)).not.toBe(
+            expect((await lstat(installedSkillDirectoryPath)).isSymbolicLink()).toBeTrue();
+            expect(await realpath(installedSkillDirectoryPath)).toBe(
+                await realpath(universalInstalledSkillDirectoryPath),
+            );
+            expect(await realpath(universalInstalledSkillDirectoryPath)).not.toBe(
                 await realpath(canonicalSkillDirectoryPath),
             );
-            expect((await lstat(installedSkillDirectoryPath)).isSymbolicLink()).toBeFalse();
             expect(await readFile(
                 resolveManagedSkillMetadataFilePath(installedSkillDirectoryPath),
                 "utf8",

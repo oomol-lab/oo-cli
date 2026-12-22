@@ -1,5 +1,5 @@
-import { lstat, mkdir, readFile, realpath, stat, symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { cp, lstat, mkdir, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
@@ -10,7 +10,7 @@ import {
 } from "../../../../__tests__/helpers.ts";
 import { resolveStorePaths } from "../../../adapters/store/store-path.ts";
 import { APP_NAME } from "../../config/app-config.ts";
-import { readBundledSkillSourceContent } from "./__tests__/helpers.ts";
+import { readBundledSkillSourceContent, seedRegistrySkill } from "./__tests__/helpers.ts";
 import {
     resolveBundledSkillMetadataFilePath,
 } from "./bundled-skill-paths.ts";
@@ -319,6 +319,39 @@ describe("skills CLI", () => {
         }
     });
 
+    test("does not link a host to a protected development-version shared copy during cli startup", async () => {
+        const sandbox = await createCliSandbox();
+        const [universalSkillDirectory, claudeSkillDirectory] = (["universal", "claude"] as const)
+            .map(agentName => join(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                "skills",
+                "oo",
+            )) as [string, string];
+
+        try {
+            await mkdir(dirname(dirname(claudeSkillDirectory)), { recursive: true });
+            await mkdir(universalSkillDirectory, { recursive: true });
+            await Bun.write(join(universalSkillDirectory, "SKILL.md"), "# In development\n");
+            await Bun.write(
+                resolveBundledSkillMetadataFilePath(universalSkillDirectory),
+                renderSkillMetadataJson(createBundledSkillMetadata(bundledSkillDevelopmentVersion)),
+            );
+
+            await sandbox.run(["--help"], { version: "9.9.9" });
+
+            expect(await readFile(join(universalSkillDirectory, "SKILL.md"), "utf8"))
+                .toBe("# In development\n");
+            expect((await lstat(claudeSkillDirectory)).isSymbolicLink()).toBeFalse();
+            expect(await readFile(
+                resolveBundledSkillMetadataFilePath(claudeSkillDirectory),
+                "utf8",
+            )).toBe(renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")));
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
     test("publishes canonical registry skills during cli startup", async () => {
         const sandbox = await createCliSandbox();
         const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
@@ -449,6 +482,90 @@ describe("skills CLI", () => {
             expect(content).toContain(
                 `"msg":"Registry skill synchronized during CLI startup."`,
             );
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    for (const [homeEnvVar, homeDirectoryName] of [
+        ["HERMES_HOME", "hermes-volume"],
+        ["OPENCLAW_HOME", "openclaw-volume"],
+    ] as const) {
+        test(`keeps real copies in a home set by ${homeEnvVar}`, async () => {
+            const sandbox = await createCliSandbox();
+            const homeDirectory = join(sandbox.cwd, homeDirectoryName);
+            const skillDirectory = join(homeDirectory, "skills", "oo");
+
+            sandbox.env[homeEnvVar] = homeDirectory;
+
+            try {
+                await mkdir(homeDirectory, { recursive: true });
+                await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"), {
+                    recursive: true,
+                });
+
+                // The second run would turn an identical copy into a link.
+                await sandbox.run(["--help"], { version: "9.9.9" });
+                await sandbox.run(["--help"], { version: "9.9.9" });
+
+                expect((await lstat(skillDirectory)).isSymbolicLink()).toBeFalse();
+                expect(await readFile(join(skillDirectory, "SKILL.md"), "utf8"))
+                    .toBe(await readBundledSkillSourceContent("oo", "SKILL.md"));
+                expect((await lstat(join(
+                    resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"),
+                    "skills",
+                    "oo",
+                ))).isSymbolicLink()).toBeTrue();
+            }
+            finally {
+                await sandbox.cleanup();
+            }
+        });
+    }
+
+    test("turns up-to-date copies back into links during cli startup", async () => {
+        const sandbox = await createCliSandbox();
+        const [universalSkillsDirectory, claudeSkillsDirectory] = (["universal", "claude"] as const)
+            .map(agentName => join(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                "skills",
+            )) as [string, string];
+
+        try {
+            await seedRegistrySkill({
+                sandbox,
+                skillName: "chatgpt",
+                packageName: "openai",
+                version: "0.0.3",
+            });
+            await mkdir(dirname(claudeSkillsDirectory), { recursive: true });
+            await sandbox.run(["--help"], { version: "9.9.9" });
+
+            // What an older `oo` leaves behind: a copy per agent.
+            for (const skillName of ["oo", "oo-find-skills", "chatgpt"]) {
+                const claudeSkillDirectory = join(claudeSkillsDirectory, skillName);
+
+                expect((await lstat(claudeSkillDirectory)).isSymbolicLink()).toBeTrue();
+                await rm(claudeSkillDirectory, { force: true, recursive: true });
+                await cp(join(universalSkillsDirectory, skillName), claudeSkillDirectory, {
+                    recursive: true,
+                });
+            }
+
+            // A copy the user has edited is theirs to keep.
+            await Bun.write(join(claudeSkillsDirectory, "oo-find-skills", "SKILL.md"), "edited\n");
+
+            const result = await sandbox.run(["--help"], { version: "9.9.9" });
+
+            expect(result.exitCode).toBe(0);
+            for (const skillName of ["oo", "chatgpt"]) {
+                expect(await realpath(join(claudeSkillsDirectory, skillName))).toBe(
+                    await realpath(join(universalSkillsDirectory, skillName)),
+                );
+            }
+            expect(await readFile(join(claudeSkillsDirectory, "oo-find-skills", "SKILL.md"), "utf8"))
+                .toBe("edited\n");
         }
         finally {
             await sandbox.cleanup();

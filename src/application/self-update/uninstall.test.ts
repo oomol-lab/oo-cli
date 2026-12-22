@@ -1,5 +1,5 @@
 import type { UninstallPlan, UninstallPlanItem } from "./uninstall.ts";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 import { join, win32 } from "node:path";
@@ -7,6 +7,10 @@ import process from "node:process";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { resolveStorePaths } from "../../adapters/store/store-path.ts";
+import {
+    createDirectorySymbolicLinkForTest,
+    readOnlyDirectoriesAreEnforced,
+} from "../commands/skills/__tests__/helpers.ts";
 import { resolveManagedSkillMetadataFilePath } from "../commands/skills/managed-skill-paths.ts";
 import {
     createBundledSkillMetadata,
@@ -283,6 +287,68 @@ describe("buildSelfUninstallPlan", () => {
         const removedPaths = paths(plan.immediate.filter(item => item.category === "registry-skill"));
 
         expect(removedPaths.some(path => path.endsWith(join(".agents", "skills", "demo")))).toBe(true);
+    });
+
+    test("removes linked skills before the shared copy they point to", async () => {
+        const sharedSkillPath = join(tempHome, ".agents", "skills", "oo");
+        const linkedSkillPath = join(tempHome, ".claude", "skills", "oo");
+
+        await writeSkill(
+            sharedSkillPath,
+            renderSkillMetadataJson(createBundledSkillMetadata("1.2.3")),
+        );
+        await mkdir(join(tempHome, ".claude", "skills"), { recursive: true });
+        await createDirectorySymbolicLinkForTest(sharedSkillPath, linkedSkillPath);
+
+        const plan = await buildSelfUninstallPlan(nativeOptions());
+
+        expect(paths(plan.immediate).filter(path => path.endsWith(join("skills", "oo"))))
+            .toEqual([linkedSkillPath, sharedSkillPath]);
+
+        const result = await performSelfUninstall({
+            logger: noopLogger,
+            plan,
+            processId: 999_999,
+            timestamp: 1,
+        });
+
+        expect(result.status).toBe("completed");
+        for (const path of [linkedSkillPath, sharedSkillPath]) {
+            await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+    });
+
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("keeps the shared copy when a link to it cannot be removed", async () => {
+        const sharedSkillPath = join(tempHome, ".agents", "skills", "oo");
+        const linkedSkillsPath = join(tempHome, ".claude", "skills");
+        const linkedSkillPath = join(linkedSkillsPath, "oo");
+        const unrelatedPath = join(tempHome, ".agents", "skills", "oo-find-skills");
+
+        for (const path of [sharedSkillPath, unrelatedPath]) {
+            await writeSkill(path, renderSkillMetadataJson(createBundledSkillMetadata("1.2.3")));
+        }
+        await mkdir(linkedSkillsPath, { recursive: true });
+        await createDirectorySymbolicLinkForTest(sharedSkillPath, linkedSkillPath);
+        await chmod(linkedSkillsPath, 0o555);
+
+        try {
+            const result = await performSelfUninstall({
+                logger: noopLogger,
+                plan: await buildSelfUninstallPlan(nativeOptions()),
+                processId: 999_999,
+                timestamp: 1,
+            });
+
+            expect(result).toMatchObject({
+                failedPaths: [linkedSkillPath, sharedSkillPath],
+                status: "completed",
+            });
+            await expect(stat(linkedSkillPath)).resolves.toBeDefined();
+            await expect(lstat(unrelatedPath)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+        finally {
+            await chmod(linkedSkillsPath, 0o755);
+        }
     });
 
     test("npm install: no runtime items, skills still classified", async () => {

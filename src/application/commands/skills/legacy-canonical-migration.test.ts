@@ -109,6 +109,7 @@ describe("legacy canonical skill migration", () => {
         const skillsDirectoryPath = join(configDirectoryPath, "skills");
         const legacyUniversalBundledPath = join(skillsDirectoryPath, "oo");
         const legacyRegistryPath = join(skillsDirectoryPath, "chatgpt");
+        const perAgentBundledPath = join(skillsDirectoryPath, "bundled", "claude");
         const newBundledPath = join(skillsDirectoryPath, "bundled", "universal", "oo");
         const newLocalPath = join(skillsDirectoryPath, "local", "local-skill");
         const newRegistryPath = join(skillsDirectoryPath, "registry", "chatgpt");
@@ -125,6 +126,7 @@ describe("legacy canonical skill migration", () => {
                 join(legacyRegistryPath, ".oo-metadata.json"),
                 JSON.stringify({ packageName: "foo", version: "0.0.2" }),
             );
+            await mkdir(join(perAgentBundledPath, "oo"), { recursive: true });
             await mkdir(newBundledPath, { recursive: true });
             await Bun.write(join(newBundledPath, "SKILL.md"), "new bundled\n");
             await mkdir(newLocalPath, { recursive: true });
@@ -143,6 +145,9 @@ describe("legacy canonical skill migration", () => {
                 code: "ENOENT",
             });
             await expect(stat(legacyRegistryPath)).rejects.toMatchObject({
+                code: "ENOENT",
+            });
+            await expect(stat(perAgentBundledPath)).rejects.toMatchObject({
                 code: "ENOENT",
             });
             await expect(stat(newBundledPath)).resolves.toMatchObject({

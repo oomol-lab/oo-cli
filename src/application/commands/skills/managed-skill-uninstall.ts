@@ -18,6 +18,7 @@ import {
 } from "./installed-skills.ts";
 import {
     findLocalSkillSources,
+    removeLocalSkillSource,
 } from "./local-skill-source.ts";
 import {
     createMissingManagedSkillHostError,
@@ -38,6 +39,7 @@ import {
     managedMetadataOfKind,
     readSkillDirectoryState,
 } from "./skill-directory-state.ts";
+import { sortLinkedInstallationsFirst } from "./skill-publication.ts";
 
 interface RegistrySkillUninstallTarget extends ManagedSkillHostInstallation {
     packageName: string | undefined;
@@ -234,12 +236,13 @@ export async function uninstallBundledSkill(
         });
     }
 
-    for (const target of uninstallTargets) {
-        await Promise.all([
-            removePath(target.installedSkillDirectoryPath),
-            removePath(target.canonicalSkillDirectoryPath),
-        ]);
+    for (const target of sortLinkedInstallationsFirst(uninstallTargets)) {
+        await removePath(target.installedSkillDirectoryPath);
+    }
 
+    await removePath(uninstallTargets[0]!.canonicalSkillDirectoryPath);
+
+    for (const target of uninstallTargets) {
         writeLine(
             context.stdout,
             context.translator.t("skills.uninstall.success", {
@@ -308,12 +311,11 @@ export async function uninstallRegistrySkill(
         };
     }
 
-    await Promise.all([
-        ...uninstallTargets.map(target =>
-            removePath(target.installedSkillDirectoryPath),
-        ),
-        removePath(canonicalSkillDirectoryPath),
-    ]);
+    for (const target of sortLinkedInstallationsFirst(uninstallTargets)) {
+        await removePath(target.installedSkillDirectoryPath);
+    }
+
+    await removePath(canonicalSkillDirectoryPath);
 
     for (const target of uninstallTargets) {
         if (options?.silent !== true) {
@@ -409,21 +411,30 @@ async function uninstallLocalSkillFromSources(
         return undefined;
     }
 
-    await removePath(source.path);
+    const removals = await removeLocalSkillSource(source);
 
     if (!options.silent) {
-        writeLine(
-            context.stdout,
-            context.translator.t("skills.uninstall.success", {
-                name: skillName,
-                path: source.path,
-            }),
-        );
+        for (const { path } of removals.filter(removal => removal.status === "removed")) {
+            writeLine(
+                context.stdout,
+                context.translator.t("skills.uninstall.success", {
+                    name: skillName,
+                    path,
+                }),
+            );
+        }
+    }
+
+    const failedRemoval = removals.find(removal => removal.status === "failed");
+
+    if (failedRemoval !== undefined) {
+        throw failedRemoval.error;
     }
 
     context.logger.info(
         {
             agentName: source.agentName,
+            linkedAgentNames: source.links.map(link => link.agentName),
             path: source.path,
             skillName,
         },

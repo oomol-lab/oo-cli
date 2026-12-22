@@ -30,6 +30,7 @@ import {
 } from "./skill-authoring.ts";
 import { readSkillDirectoryState } from "./skill-directory-state.ts";
 import { normalizeSkillName } from "./skill-id.ts";
+import { linkLocalSkill } from "./skill-publication.ts";
 import { validateSkillDirectory } from "./validate.ts";
 
 interface SkillsAdoptInput {
@@ -145,6 +146,11 @@ async function adoptLocalSkill(
     await writeLocalSkillMetadata(targetDirectoryPath);
     await validateAdoptedSkillDirectory(targetDirectoryPath, context);
 
+    const linkedAgentNames = await linkLocalSkill({
+        context,
+        skillDirectoryPath: targetDirectoryPath,
+    });
+
     writeLine(
         context.stdout,
         context.translator.t("skills.adopt.success", {
@@ -155,6 +161,7 @@ async function adoptLocalSkill(
 
     context.logger.info(
         {
+            linkedAgentNames,
             path: targetDirectoryPath,
             skillName,
             sourcePath: sourceDirectoryPath,

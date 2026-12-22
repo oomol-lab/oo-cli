@@ -11,9 +11,6 @@ import { join } from "node:path";
 import { isBundledSkillAutoSyncEnabled } from "../../schemas/settings.ts";
 import { resolveSkillAutoTriggerPolicy } from "./auto-trigger-policy.ts";
 import {
-    publishBundledSkillInstallation,
-} from "./bundled-skill-filesystem.ts";
-import {
     resolveBundledSkillCanonicalDirectoryPath,
 } from "./bundled-skill-paths.ts";
 import {
@@ -22,7 +19,6 @@ import {
 } from "./embedded-assets.ts";
 import {
     resolveAvailableManagedSkillHosts,
-    resolveManagedSkillHostInstallation,
     resolveManagedSkillHostInstallations,
 } from "./managed-skill-hosts.ts";
 import { readSkillsDirectoryEntries } from "./managed-skill-listings.ts";
@@ -30,12 +26,17 @@ import {
     isManagedSkillPathContained,
     resolveManagedSkillCanonicalRootDirectoryPath,
 } from "./managed-skill-paths.ts";
-import { publishManagedBundledSkill } from "./shared.ts";
+import { writeBundledSkillCanonical } from "./shared.ts";
 import {
     isBundledSkillDirectoryWritable,
     managedMetadataOfKind,
     readSkillDirectoryState,
 } from "./skill-directory-state.ts";
+import {
+    publishSkillInstallation,
+    relinkSkillInstallation,
+    sortSharedInstallationsFirst,
+} from "./skill-publication.ts";
 
 interface CanonicalRegistrySkill {
     metadata: RegistrySkillMetadata;
@@ -94,23 +95,34 @@ async function synchronizeBundledSkills(
     const autoTriggerPolicy = resolveSkillAutoTriggerPolicy(settings);
 
     await Promise.all(
-        hosts.flatMap(host =>
-            availableBundledSkillNames.map(skillName =>
-                synchronizeBundledSkill(host, skillName, context, autoTriggerPolicy),
-            ),
-        ),
+        availableBundledSkillNames.map(async (skillName) => {
+            // Hosts share one canonical source, written at most once and only
+            // when some host turns out to need it.
+            let canonicalSource: Promise<string | undefined> | undefined;
+
+            for (const installation of sortSharedInstallationsFirst(
+                resolveManagedSkillHostInstallations(hosts, skillName),
+            )) {
+                await synchronizeBundledSkill(installation, skillName, context, () => {
+                    canonicalSource ??= prepareBundledCanonicalSkill(
+                        skillName,
+                        context,
+                        autoTriggerPolicy,
+                    );
+
+                    return canonicalSource;
+                });
+            }
+        }),
     );
 }
 
 async function synchronizeBundledSkill(
-    host: ManagedSkillHost,
+    installation: ManagedSkillHostInstallation,
     skillName: BundledSkillName,
     context: SkillSyncContext,
-    autoTriggerPolicy: SkillAutoTriggerPolicy,
+    prepareCanonicalSource: () => Promise<string | undefined>,
 ): Promise<void> {
-    const settingsFilePath = context.settingsStore.getFilePath();
-    const installation = resolveManagedSkillHostInstallation(host, skillName);
-
     try {
         const targetState = await readSkillDirectoryState(
             installation.installedSkillDirectoryPath,
@@ -122,7 +134,7 @@ async function synchronizeBundledSkill(
         ) {
             context.logger.warn(
                 {
-                    agentName: host.agentName,
+                    agentName: installation.agentName,
                     path: installation.installedSkillDirectoryPath,
                     skillName,
                 },
@@ -134,13 +146,14 @@ async function synchronizeBundledSkill(
         const installedMetadata = managedMetadataOfKind(targetState, "bundled");
 
         if (installedMetadata?.version === context.version) {
+            await relinkSynchronizedSkill(installation, skillName, context);
             return;
         }
 
         if (installedMetadata?.version === bundledSkillDevelopmentVersion) {
             context.logger.info(
                 {
-                    agentName: host.agentName,
+                    agentName: installation.agentName,
                     path: installation.installedSkillDirectoryPath,
                     skillName,
                     version: context.version,
@@ -156,7 +169,7 @@ async function synchronizeBundledSkill(
         ) {
             context.logger.info(
                 {
-                    agentName: host.agentName,
+                    agentName: installation.agentName,
                     path: installation.installedSkillDirectoryPath,
                     previousVersion: installedMetadata.version,
                     skillName,
@@ -167,39 +180,24 @@ async function synchronizeBundledSkill(
             return;
         }
 
-        const canonicalSkillDirectoryPath
-            = resolveBundledSkillCanonicalDirectoryPath(
-                settingsFilePath,
-                skillName,
-                host.agentName,
-            );
+        const canonicalSkillDirectoryPath = await prepareCanonicalSource();
 
-        if (
-            !(await canWriteBundledCanonicalSkill(
-                canonicalSkillDirectoryPath,
-                host,
-                skillName,
-                context,
-            ))
-        ) {
+        if (canonicalSkillDirectoryPath === undefined) {
             return;
         }
 
-        const installedSkillDirectoryPath = await publishManagedBundledSkill({
-            agentName: host.agentName,
-            autoTriggerPolicy,
-            homeDirectory: host.homeDirectory,
-            settingsFilePath,
-            skillName,
-            version: context.version,
+        const publicationMode = await publishSkillInstallation({
+            canonicalSkillDirectoryPath,
+            installation,
         });
 
         context.logger.info(
             {
-                agentName: host.agentName,
+                agentName: installation.agentName,
                 canonicalPath: canonicalSkillDirectoryPath,
-                path: installedSkillDirectoryPath,
+                path: installation.installedSkillDirectoryPath,
                 previousVersion: installedMetadata?.version,
+                publicationMode,
                 skillName,
                 version: context.version,
             },
@@ -209,7 +207,7 @@ async function synchronizeBundledSkill(
     catch (error) {
         context.logger.warn(
             {
-                agentName: host.agentName,
+                agentName: installation.agentName,
                 err: error,
                 path: installation.installedSkillDirectoryPath,
                 skillName,
@@ -219,34 +217,67 @@ async function synchronizeBundledSkill(
     }
 }
 
-async function canWriteBundledCanonicalSkill(
-    canonicalSkillDirectoryPath: string,
-    host: ManagedSkillHost,
+// Resolves to `undefined` when canonical storage holds something oo did not
+// write, which leaves every host as it is.
+async function prepareBundledCanonicalSkill(
     skillName: BundledSkillName,
     context: SkillSyncContext,
-): Promise<boolean> {
+    autoTriggerPolicy: SkillAutoTriggerPolicy,
+): Promise<string | undefined> {
+    const settingsFilePath = context.settingsStore.getFilePath();
+    const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
+        settingsFilePath,
+        skillName,
+    );
     const canonicalState = await readSkillDirectoryState(
         canonicalSkillDirectoryPath,
     );
 
     if (
-        isBundledSkillDirectoryWritable(canonicalState, {
+        !isBundledSkillDirectoryWritable(canonicalState, {
             reclaimNonDirectory: false,
         })
     ) {
-        return true;
+        context.logger.warn(
+            {
+                path: canonicalSkillDirectoryPath,
+                skillName,
+            },
+            "Bundled skill startup synchronization skipped because canonical storage is not managed by oo.",
+        );
+
+        return undefined;
     }
 
-    context.logger.warn(
+    return await writeBundledSkillCanonical({
+        autoTriggerPolicy,
+        settingsFilePath,
+        skillName,
+        version: context.version,
+    });
+}
+
+// A host already at the right version only needs its publication form checked:
+// a copy left by an older release, or written back by an older `oo` that is
+// still in use, becomes a link again.
+async function relinkSynchronizedSkill(
+    installation: ManagedSkillHostInstallation,
+    skillName: string,
+    context: SkillSyncContext,
+): Promise<void> {
+    if (!(await relinkSkillInstallation(installation))) {
+        return;
+    }
+
+    context.logger.info(
         {
-            agentName: host.agentName,
-            path: canonicalSkillDirectoryPath,
+            agentName: installation.agentName,
+            path: installation.installedSkillDirectoryPath,
+            sharedPath: installation.sharedSkillDirectoryPath,
             skillName,
         },
-        "Bundled skill startup synchronization skipped because canonical storage is not managed by oo.",
+        "Skill copy replaced with a link to the shared copy during CLI startup.",
     );
-
-    return false;
 }
 
 async function synchronizeRegistrySkills(
@@ -256,12 +287,13 @@ async function synchronizeRegistrySkills(
     const skills = await listCanonicalRegistrySkills(context);
 
     await Promise.all(
-        skills.flatMap(skill =>
-            resolveManagedSkillHostInstallations(hosts, skill.name).map(
-                installation =>
-                    synchronizeRegistrySkill(installation, skill, context),
-            ),
-        ),
+        skills.map(async (skill) => {
+            for (const installation of sortSharedInstallationsFirst(
+                resolveManagedSkillHostInstallations(hosts, skill.name),
+            )) {
+                await synchronizeRegistrySkill(installation, skill, context);
+            }
+        }),
     );
 }
 
@@ -325,12 +357,13 @@ async function synchronizeRegistrySkill(
                 return;
             }
 
+            await relinkSynchronizedSkill(installation, skill.name, context);
             return;
         }
 
-        await publishBundledSkillInstallation({
+        const publicationMode = await publishSkillInstallation({
             canonicalSkillDirectoryPath: skill.path,
-            installedSkillDirectoryPath: installation.installedSkillDirectoryPath,
+            installation,
         });
 
         context.logger.info(
@@ -339,6 +372,7 @@ async function synchronizeRegistrySkill(
                 canonicalPath: skill.path,
                 packageName: skill.metadata.packageName,
                 path: installation.installedSkillDirectoryPath,
+                publicationMode,
                 skillName: skill.name,
                 version: skill.metadata.version,
             },

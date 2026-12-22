@@ -190,6 +190,25 @@ describe("readSkillDirectoryState", () => {
         });
     });
 
+    test("reports a link to the expected shared copy as a current publication", async () => {
+        const sharedSkillDirectoryPath = await writeSkillDirectory(
+            renderSkillMetadataJson(createBundledSkillMetadata("1.2.3")),
+        );
+        const installedSkillDirectoryPath = join(rootDirectoryPath, "installed");
+
+        await symlink(sharedSkillDirectoryPath, installedSkillDirectoryPath, symlinkType);
+
+        await expect(
+            readSkillDirectoryState(installedSkillDirectoryPath, sharedSkillDirectoryPath),
+        ).resolves.toMatchObject({ kind: "managed", publicationCurrent: true });
+        await expect(
+            readSkillDirectoryState(
+                installedSkillDirectoryPath,
+                join(rootDirectoryPath, "elsewhere"),
+            ),
+        ).resolves.toMatchObject({ kind: "managed", publicationCurrent: false });
+    });
+
     test("throws when the metadata file cannot be read", async () => {
         const skillDirectoryPath = join(rootDirectoryPath, "skill");
 

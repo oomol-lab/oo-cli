@@ -1,6 +1,6 @@
 import type { SkillMetadata } from "./skill-metadata.ts";
 
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { isPathMissingError } from "../../shared/fs-errors.ts";
 import { isNodeNotFoundError } from "./bundled-skill-filesystem.ts";
 import { resolveManagedSkillMetadataFilePath } from "./managed-skill-paths.ts";
@@ -23,7 +23,9 @@ import { parseSkillMetadataContent } from "./skill-metadata.ts";
 // - "managed":       a directory carrying parseable oo metadata; match on
 //                    metadata.kind for bundled/registry/local specifics.
 //                    publicationCurrent is false when the path itself is a
-//                    symlink (a stale legacy publication that needs repair).
+//                    symlink that does not lead to the shared copy the host is
+//                    expected to link to. A real copy is always current: it is
+//                    what a host that cannot link receives.
 //
 // IO errors other than ENOENT (and ENOENT/ENOTDIR for the initial stat) are
 // thrown, not classified: callers keep their command-level error handling.
@@ -36,6 +38,7 @@ export type SkillDirectoryState
 
 export async function readSkillDirectoryState(
     skillDirectoryPath: string,
+    sharedSkillDirectoryPath?: string,
 ): Promise<SkillDirectoryState> {
     let isDirectory: boolean;
 
@@ -79,7 +82,10 @@ export async function readSkillDirectoryState(
     return {
         kind: "managed",
         metadata,
-        publicationCurrent: await isCurrentPublicationPath(skillDirectoryPath),
+        publicationCurrent: await isCurrentPublicationPath(
+            skillDirectoryPath,
+            sharedSkillDirectoryPath,
+        ),
     };
 }
 
@@ -107,14 +113,36 @@ async function readSkillDirectoryStateWithoutMetadata(
 
 async function isCurrentPublicationPath(
     skillDirectoryPath: string,
+    sharedSkillDirectoryPath: string | undefined,
 ): Promise<boolean> {
     try {
-        return !(await lstat(skillDirectoryPath)).isSymbolicLink();
+        if (!(await lstat(skillDirectoryPath)).isSymbolicLink()) {
+            return true;
+        }
+
+        return sharedSkillDirectoryPath !== undefined
+            && await resolvesToSamePath(skillDirectoryPath, sharedSkillDirectoryPath);
     }
     catch (error) {
         // The directory can disappear between the metadata read and this
         // lstat; report the publication as stale rather than failing.
         if (isNodeNotFoundError(error)) {
+            return false;
+        }
+
+        throw error;
+    }
+}
+
+export async function resolvesToSamePath(
+    leftPath: string,
+    rightPath: string,
+): Promise<boolean> {
+    try {
+        return await realpath(leftPath) === await realpath(rightPath);
+    }
+    catch (error) {
+        if (isPathMissingError(error)) {
             return false;
         }
 
