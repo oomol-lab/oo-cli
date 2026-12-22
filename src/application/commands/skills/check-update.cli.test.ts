@@ -1,4 +1,4 @@
-import { mkdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -115,6 +115,38 @@ describe("skills check-update CLI", () => {
             const skills = payload.skills as Array<Record<string, unknown>>;
 
             expect(skills[0]?.status).toBe("up-to-date");
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("--json reports up-to-date when a host links to the shared copy", async () => {
+        const sandbox = await createCliSandbox();
+        const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+
+        try {
+            await writeAuthFile(sandbox);
+            await seedRegistrySkill({
+                sandbox,
+                skillName: "demo",
+                packageName: "@alice/demo",
+                version: "0.2.0",
+            });
+            await mkdir(claudeHomeDirectory, { recursive: true });
+
+            // Startup synchronization links the skill into claude.
+            const result = await sandbox.run(
+                ["skills", "check-update", "--json"],
+                {
+                    fetcher: async () => packageInfoResponse("@alice/demo", "0.2.0", "demo"),
+                },
+            );
+
+            expect(result.exitCode).toBe(0);
+            expect((await lstat(resolveManagedSkillDirectoryPath(claudeHomeDirectory, "demo")))
+                .isSymbolicLink()).toBeTrue();
+            expect(JSON.parse(result.stdout).skills[0]?.status).toBe("up-to-date");
         }
         finally {
             await sandbox.cleanup();

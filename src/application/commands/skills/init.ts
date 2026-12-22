@@ -21,6 +21,7 @@ import {
 } from "./managed-skill-paths.ts";
 import { renderInitializedSkillMarkdown } from "./skill-authoring.ts";
 import { normalizeSkillName } from "./skill-id.ts";
+import { linkLocalSkill } from "./skill-publication.ts";
 
 interface SkillsInitInput {
     agent?: string;
@@ -149,6 +150,11 @@ async function initializeLocalSkill(
         );
         await writeLocalSkillMetadata(skillDirectoryPath);
 
+        const linkedAgentNames = await linkLocalSkill({
+            context,
+            skillDirectoryPath,
+        });
+
         writeLine(
             context.stdout,
             context.translator.t("skills.init.success", {
@@ -160,6 +166,7 @@ async function initializeLocalSkill(
         context.logger.info(
             {
                 agentName,
+                linkedAgentNames,
                 path: skillDirectoryPath,
                 skillName,
             },

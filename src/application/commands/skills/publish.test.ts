@@ -1,6 +1,6 @@
 import type { CliCatalog, CliExecutionContext } from "../../contracts/cli.ts";
 
-import { mkdir, readFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import pino from "pino";
@@ -27,6 +27,7 @@ import { defaultSettings } from "../../schemas/settings.ts";
 import {
     parseTelemetryRowPayload,
 } from "../../telemetry/outbox.ts";
+import { createDirectorySymbolicLinkForTest } from "./__tests__/helpers.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveManagedSkillCanonicalDirectoryPath,
@@ -236,6 +237,75 @@ describe("skills publish command", () => {
                     version: "0.2.0",
                 })),
             );
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("publishes from a linked agent path and keeps the shared copy", async () => {
+        const sandbox = await createCliSandbox();
+        const [universalSkillDirectoryPath, claudeSkillDirectoryPath]
+            = (["universal", "claude"] as const).map(agentName =>
+                resolveManagedSkillDirectoryPath(
+                    resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                    "registry-skill",
+                )) as [string, string];
+        let uploadCount = 0;
+
+        try {
+            await writeAuthFile(sandbox);
+            await writeSkillFile(universalSkillDirectoryPath, [
+                "---",
+                "name: registry-skill",
+                "description: Use a registry package workflow.",
+                "metadata:",
+                "  version: '0.2.0'",
+                "---",
+                "",
+                "# Edited through the link",
+                "",
+            ].join("\n"));
+            await writeRegistrySkillMetadata(
+                universalSkillDirectoryPath,
+                "@alice/registry-skill",
+                "0.1.0",
+            );
+            await mkdir(dirname(claudeSkillDirectoryPath), { recursive: true });
+            await createDirectorySymbolicLinkForTest(
+                universalSkillDirectoryPath,
+                claudeSkillDirectoryPath,
+            );
+
+            const result = await sandbox.run(
+                ["skills", "publish", claudeSkillDirectoryPath, "--visibility", "private"],
+                {
+                    fetcher: async (input, init) => {
+                        const request = toRequest(input, init);
+
+                        if (request.url.includes("/-/oomol/package-info/")) {
+                            return new Response("not found", { status: 404 });
+                        }
+
+                        uploadCount += 1;
+                        return new Response("", { status: 201 });
+                    },
+                },
+            );
+
+            expect(result.stderr).toBe("");
+            expect(result.exitCode).toBe(0);
+            expect(uploadCount).toBeGreaterThan(0);
+            expect((await lstat(universalSkillDirectoryPath)).isSymbolicLink()).toBeFalse();
+            expect(await realpath(claudeSkillDirectoryPath)).toBe(
+                await realpath(universalSkillDirectoryPath),
+            );
+            expect(await readFile(join(claudeSkillDirectoryPath, "SKILL.md"), "utf8"))
+                .toContain("# Edited through the link");
+            expect(await readFile(
+                resolveManagedSkillMetadataFilePath(claudeSkillDirectoryPath),
+                "utf8",
+            )).toContain("\"version\": \"0.2.0\"");
         }
         finally {
             await sandbox.cleanup();

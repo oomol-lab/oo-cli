@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -10,6 +10,7 @@ import {
 } from "../../../../__tests__/helpers.ts";
 import { resolveStorePaths } from "../../../adapters/store/store-path.ts";
 import { APP_NAME } from "../../config/app-config.ts";
+import { createDirectorySymbolicLinkForTest } from "./__tests__/helpers.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveManagedSkillCanonicalDirectoryPath,
@@ -108,6 +109,44 @@ describe("skills share command", () => {
             expect(requests.map(request => request.url)).toEqual([
                 "https://registry.oomol.com/-/oomol/package-info/%40alice%2Fdemo-skill/latest?lang=en",
             ]);
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("shares a local skill that other agents link to", async () => {
+        const sandbox = await createCliSandbox();
+        const claudeSkillDirectoryPath = resolveManagedSkillDirectoryPath(
+            resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"),
+            "demo-skill",
+        );
+        const skillDirectoryPath = resolveLocalSkillDirectoryPath(sandbox, "demo-skill");
+
+        try {
+            await writeAuthFile(sandbox);
+            await writePublishedSkillFile(skillDirectoryPath, {
+                packageName: "@alice/demo-skill",
+                skillId: "demo-skill",
+                version: "0.0.1",
+            });
+            await mkdir(dirname(claudeSkillDirectoryPath), { recursive: true });
+            await createDirectorySymbolicLinkForTest(skillDirectoryPath, claudeSkillDirectoryPath);
+
+            const result = await sandbox.run(["skills", "share", "demo-skill", "--yes"], {
+                fetcher: async () => new Response(JSON.stringify({
+                    access: "public",
+                    blocks: [],
+                    description: "Demo skill",
+                    packageName: "@alice/demo-skill",
+                    packageVersion: "0.0.1",
+                    title: "Demo Skill",
+                })),
+            });
+
+            expect(result.stderr).toBe("");
+            expect(result.exitCode).toBe(0);
+            expect(result.stdout).toContain("Package: @alice/demo-skill");
         }
         finally {
             await sandbox.cleanup();

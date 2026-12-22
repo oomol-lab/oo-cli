@@ -1297,7 +1297,16 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   `<config-dir>/skills/registry/<skill-id>`，`oo` 会把该副本发布到任何新检测
   到且尚未安装它的受支持 Agent。
 - 本地 skill：agent-native local skill 不会在启动时同步。本地 skill 归属于创建它
-  的 Agent skill 目录。
+  的 Agent skill 目录；在 `~/.agents/skills` 中创建时，会同时链接到其他 Agent。
+- 一份副本，其余链接：每个内置和 registry skill 只在
+  `~/.agents/skills/<skill-id>` 存放一份，其他 Agent 得到指向该副本的软链接
+  (Windows 上为 junction)，因此所有 Agent 读取的是同一份 skill 文件。以下
+  情况改为真实副本：Agent home 由 `HERMES_HOME` 或 `OPENCLAW_HOME` 指定、
+  `~/.agents/skills` 不可用、其中同名路径存放的不是同一版本的
+  同一个 oo-managed skill，或文件系统拒绝创建链接。
+- 恢复链接：启动时，如果某个 Agent 的副本与共享副本内容完全一致(例如旧版 `oo`
+  为每个 Agent 各写了一份)，会被替换为链接。本地修改过的副本会保留，直到该
+  skill 下一次被安装、更新、修复或刷新。
 - 不可用的 Agent 目录：如果某个受支持 Agent 的 skill 目录路径被 `oo` 无法在其上
   创建目录的东西占用（例如目标已被删除的软链接，或一个普通文件），该 Agent 会被
   跳过，其余 Agent 仍正常安装；`oo info` 仍会列出该 Agent，便于发现损坏路径。
@@ -1305,7 +1314,7 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   `~/.claude/skills` 软链接到 `~/.agents/skills`），它们会被视为同一个 host：
   skill 只安装一次，并归属到更具体的 Agent，即通用 `~/.agents` host 让位于与
   它共享目录的已检测 Agent。
-- 迁移：启动同步不会改写同版本的历史软链接目标。请用 `oo skills add` 刷新内置
+- 迁移：启动同步不会改写同版本、指向 `<config-dir>` 的历史软链接。请用 `oo skills add` 刷新内置
   skill，用 `oo skills update` 刷新 registry skill，从而显式替换历史软链接。成功
   的 `oo install` / `oo update` 会运行这两个维护步骤。
 - 安全规则：启动同步不会请求 registry，不要求登录，不会产生额外命令输出，也
@@ -1354,7 +1363,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   何本地路径或源路径**；如需机器可读细节请使用 JSON 输出。
 - `controlState` 取值（每个 host 独立）：
   - `controlled` —— host 目录由 oo 管理，且内容与 canonical 源一致。
-  - `modified` —— host 目录由 oo 管理，但内容已在本地被修改。
+  - `modified` —— host 目录由 oo 管理，但内容已在本地被修改。修改共享的
+    `~/.agents/skills` 副本会反映到所有链接到它的 host。
   - `non-managed` —— host 目录与某个 oo-managed skill 同名，但自身没有
     `.oo-metadata.json`。
   - `unknown` —— metadata 解析失败、源路径不可用，或目录内容对比失败。
@@ -1424,7 +1434,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   支持 Agent skill 根目录，以及 `<config-dir>/skills/registry/<skill-id>` 下的
   canonical registry 存储。
 - 匹配规则：候选目录只要包含 `SKILL.md` 就视为匹配。命令不会校验 skill
-  frontmatter 或 `.oo-metadata.json`；这些校验由 publish 负责。
+  frontmatter 或 `.oo-metadata.json`；这些校验由 publish 负责。未传入 `--agent`
+  时，链接到 `~/.agents/skills/<skill-id>` 副本的 Agent 不算作另一个匹配。
 - 输出：恰好匹配一个候选时，stdout 输出该路径并换行。没有候选或匹配多个候选时，
   命令以非零状态退出。歧义错误会列出候选路径，并提示调用方传入 `--agent` 或直接
   发布某个路径。
@@ -1466,7 +1477,10 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 选项：`--title <title>` 将 `metadata.title` 写入生成的 `SKILL.md`
   frontmatter。
 - 目标目录：skill 会创建在所选 Agent 的 `<agent-home>/skills/<skill-id>`。
-- 发布方式：命令不会把新的 local skill 复制到其他 Agent。
+- 发布方式：使用 `--agent universal` 时，新 skill 会同时链接到其他所有可用且没有
+  同名 skill 的 Agent，它们共用同一份文件。由 `HERMES_HOME` 或 `OPENCLAW_HOME`
+  指定的 home 不会被链接，请改用对应的 `--agent` 创建。使用其他 `--agent` 时，
+  skill 只属于该 Agent。
 - 失败行为：如果所选 Agent home 不存在，或目标目录已经存在，命令会在写入 skill
   前以非零状态退出，并提示已有工作流目录可以使用 `oo skills adopt`。
 - 输出：文本输出会打印已初始化的 skill id 和目标路径。
@@ -1500,6 +1514,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   命令会拒绝覆盖。
 - 校验：写入 skill 契约和 local metadata 后，命令会校验接管后的 skill 目录，并将
   warning 打印到 stderr。
+- 发布方式：在 `~/.agents/skills` 中接管的 skill 会链接到其他 Agent，规则与
+  `oo skills init --agent universal` 相同。
 - 输出：文本输出会打印已接管的 skill id 和目标路径。
 
 ### `oo skills validate <path>`
@@ -1562,7 +1578,7 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   `metadata.version` 写回 `SKILL.md` frontmatter。
 - Registry 回写：发布 oo-managed registry skill 后，命令会更新 registry 所有权
   metadata。如果来源路径不是 canonical registry 存储，会先用已发布来源替换
-  `<config-dir>/skills/registry/<skill-id>`，然后将 canonical 存储复制到每个可用的
+  `<config-dir>/skills/registry/<skill-id>`，然后将 canonical 存储发布到每个可用的
   受支持 Agent。即使没有可用的受支持 Agent home，发布和 canonical 回写仍会成功。
 - 输出：成功时，文本输出会打印 skill id、最终包标识、所选可见性（`private`
   或 `public`）以及当前账号 endpoint 对应的 Hub 包页面 URL，例如生产账号使用
@@ -1692,15 +1708,14 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 说明：如果 package 发布了多个 skill，命令会全部安装；如果只发布了一个
   skill，则安装那一个。
 - canonical 目录：内置 skill 会先释放到
-  `<config-dir>/skills/bundled/<agent>/<skill-id>`，其中 `<config-dir>` 是
-  `settings.toml` 所在目录，`<agent>` 为 `universal`、`claude`、
-  `hermes`、`codebuddy`、`workbuddy`、`trae`、`trae-cn`、`openclaw`、
-  `qoderwork` 或 `deepseek-tui`。
+  `<config-dir>/skills/bundled/universal/<skill-id>`，其中 `<config-dir>` 是
+  `settings.toml` 所在目录。所有 Agent 共用这一份内容。
 - canonical 目录：已发布 skill 会先释放到
   `<config-dir>/skills/registry/<skill-id>`。
 - 迁移：升级后首次运行 `oo skills install` 时，命令会清理历史遗留的 canonical
-  目录（`claude-skills/`、`openclaw-skills/`，以及直接位于 `skills/` 下的旧
-  内置 / 已发布 skill 目录）。内置 skill 会自动以新布局重建；之前安装
+  目录（`claude-skills/`、`openclaw-skills/`、直接位于 `skills/` 下的旧
+  内置 / 已发布 skill 目录，以及 `skills/bundled/` 下除 `universal` 以外的各
+  Agent 目录）。内置 skill 会自动以新布局重建；之前安装
   的已发布 skill 需要通过 `oo skills install <packageName>` 重新安装。
 - 目标目录：内置和已发布 skill 会发布到通用 `~/.agents` host（缺失时自动创建）
   以及其他所有已存在的受支持 Agent 目录，目前包括
@@ -1716,8 +1731,10 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   `~/.deepseek/skills/<skill-id>`。
 - 目标目录：当已存在的受支持 Agent 缺少 `skills` 根目录时，命令会先创建该目录，
   再发布所选 skill。
-- 安装方式：内置和已发布 skill 会复制到每个目标 skills 目录。旧版本留下的
-  oo-managed 软链接目标，会在显式安装、刷新或更新该 skill 时替换为复制目录。
+- 安装方式：内置和已发布 skill 会复制到 `~/.agents/skills/<skill-id>`，其他目标
+  都是指向该副本的软链接(Windows 上为 junction)。无法链接的目标会得到真实副本，
+  见上文"一份副本，其余链接"。旧版本留下的 oo-managed 副本和软链接，会在显式
+  安装、刷新或更新该 skill 时被替换。
 - 元数据：新写入的 bundled 和 registry skill 都会包含隐藏的
   `.oo-metadata.json` 文件，记录 oo 来源标记和 schema version。bundled metadata
   记录当前 `oo` 版本；registry metadata 记录来源 package 与 package 版本。旧版本
@@ -1832,8 +1849,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   JSON 输出"）。
 - `skills[].status`（update JSON）：`updated | repaired | current | failed`。
   - `updated`：至少一个 host 版本号已升级。
-  - `repaired`：版本号未变，但有 host 的 publication 被重写（legacy symlink、
-    metadata 漂移等）。
+  - `repaired`：版本号未变，但有 host 的 publication 被重写（软链接未指向
+    共享副本、metadata 漂移等）。
   - `current`：所有 host 无需写入。
 - `error.code` 枚举（update JSON）：`not_authenticated` / `no_supported_hosts`
   / `invalid_path` / `bundled_unsupported` / `package_not_installed`
@@ -1908,11 +1925,11 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - `status` 取值：
   - `update-available` —— registry 最新版本高于已安装版本；`oo skills update`
     会升级。
-  - `up-to-date` —— 已安装版本与 registry 最新版本一致，且所有 host 目录
-    与 canonical 内容一致。
+  - `up-to-date` —— 已安装版本与 registry 最新版本一致，且所有 host 都持有
+    canonical 内容：链接到共享的 `~/.agents/skills` 副本，或为真实副本。
   - `repair-required` —— 已安装版本与 registry 最新版本一致，但 host
     publication 与 canonical 布局发生了 `oo skills update` 会重写的偏离：
-    具体而言是 host 目录变成了 legacy symlink（不是真实拷贝），或者其
+    具体而言是 host 目录是未指向共享 `~/.agents/skills` 副本的软链接，或者其
     `.oo-metadata.json` 记录的 package/version 与 canonical metadata 不
     一致。**host 文件内容级的修改不会在此命令中检测到**；如需检查内容
     drift，请用 `oo skills info --json` 查看 host 的 `controlState`。
@@ -2161,7 +2178,9 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 参数：可提供一个或多个名称，并且可以混用 skill 名与包名，例如
   `oo skills remove @scope/pkg other-skill`。
 - 选项：`--agent <agent>` 将 local skill 删除限制到一个受支持 Agent，用于消除
-  多个 Agent 中存在同名 local skill 时的歧义。
+  多个 Agent 中存在同名 local skill 时的歧义。如果该 Agent 只是链接到
+  `~/.agents/skills` 中的 skill，则只删除链接。删除 skill 本身时会一并删除指向它
+  的链接。
 - 名称解析：每个名称会先按 skill 名处理，命令会检查内置 skill、agent-native
   local skill 以及已发布的 registry 安装；当 registry 与 local 同名时会同时移除，
   且 registry 安装先于本地安装移除。
@@ -2180,7 +2199,7 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   打印错误、以非零状态退出，并且不会删除任何 local skill。如果只匹配到一个 local
   skill，则会删除它。
 - 会同时移除 canonical 目录：内置 skill 会移除
-  `<config-dir>/skills/bundled/<agent>/<skill>`（每个已安装 Agent 各一份），已发布
+  `<config-dir>/skills/bundled/universal/<skill>`，已发布
   skill 会移除 `<config-dir>/skills/registry/<skill>`。
 - 会同时移除目标目录：内置和已发布 skill 会从所有已存在的受支持 Agent 目录中移除，
   目前包括 `~/.agents/skills/<skill>`
@@ -2226,9 +2245,9 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - Source 判定顺序：
   - 如果 `<skill>` 是内置 skill 名（`oo`、`oo-find-skills`、
     `oo-create-skill`、`oo-publish-skill`），命令会从 CLI 内嵌资源**重新
-    materialize** 该 Agent 的 bundled canonical source，然后发布到目标 Agent。
+    materialize** bundled canonical source，然后发布到目标 Agent。
     因此对 bundled skill 的 repair **会同时**刷新
-    `<config-dir>/skills/bundled/<agent>/<skill>` 下的 canonical。
+    `<config-dir>/skills/bundled/universal/<skill>` 下的 canonical。
   - 否则检查 `<config-dir>/skills/registry/<skill>` 是否存在合法的 registry
     metadata。如果存在，命令把 canonical registry source 发布到目标 Agent；
     **不**刷新 canonical registry 目录。
@@ -2238,6 +2257,10 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   - 既不是 bundled 也没有合法 registry canonical 时，对应的
     `(skill, agent)` 组合作为 per-pair failure 输出，`error.code` 为
     `source_not_found`，命令不会从某个 host 的已安装目录反推 source。
+- 共享副本：除 `universal` 外的 Agent 都链接到 `~/.agents/skills/<skill>`，因此
+  修复它们会同时重写该副本，其他链接到它的 Agent 也会看到修复后的内容。如果该
+  路径存放的不是同类 oo-managed skill，则保持不动，改为给目标 Agent 一份真实
+  副本；`universal` 本身也是目标时除外。
 - 覆盖语义：无论目标 host 目录当前是 managed、被本地修改、metadata 损坏、还是
   同名 unmanaged 目录，都会被重写。`repair` 自带 `--force` 语义，但作用域仅限
   解析出的 `(source, target agent, skill)` 精确组合。

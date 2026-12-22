@@ -355,7 +355,6 @@ describe("skills auto-trigger CLI", () => {
                     platform: process.platform,
                 }).settingsFilePath,
                 "oo",
-                "universal",
             );
 
             expect(
@@ -645,7 +644,6 @@ describe("skills auto-trigger CLI", () => {
                         env: sandbox.env,
                         platform: process.platform,
                     }).settingsFilePath,
-                    "universal",
                 );
 
             // A regular file where the canonical root directory belongs makes

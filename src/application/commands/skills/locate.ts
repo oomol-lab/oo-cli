@@ -1,5 +1,6 @@
 import type { CliCommandDefinition, CliExecutionContext } from "../../contracts/cli.ts";
 import type { BundledSkillAgentName } from "./embedded-assets.ts";
+import type { ManagedSkillHostInstallation } from "./managed-skill-hosts.ts";
 
 import { join } from "node:path";
 import { z } from "zod";
@@ -9,11 +10,13 @@ import { fileExists } from "./bundled-skill-observation.ts";
 import { parseManagedSkillAgentOption, resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveAvailableManagedSkillHosts,
+    resolveManagedSkillHostInstallations,
 } from "./managed-skill-hosts.ts";
 import {
     resolveManagedSkillCanonicalDirectoryPath,
     resolveManagedSkillDirectoryPath,
 } from "./managed-skill-paths.ts";
+import { resolvesToSamePath } from "./skill-directory-state.ts";
 import { isSkillIdReference } from "./skill-id.ts";
 
 interface SkillsLocateInput {
@@ -110,11 +113,21 @@ async function findAllSkillLocations(
     skillName: string,
     context: Pick<CliExecutionContext, "env" | "settingsStore">,
 ): Promise<SkillLocation[]> {
-    const hosts = await resolveAvailableManagedSkillHosts(context.env);
+    const installations = resolveManagedSkillHostInstallations(
+        await resolveAvailableManagedSkillHosts(context.env),
+        skillName,
+    );
+    // An agent that links to the shared copy holds no skill of its own, so it is
+    // not a second place the skill could be in.
+    const ownsSkill = await Promise.all(
+        installations.map(async installation => !(await isLinkToSharedSkill(installation))),
+    );
     const agentLocations = await findAgentSkillLocations(
         skillName,
         context.env,
-        hosts.map(host => host.agentName),
+        installations
+            .filter((_, index) => ownsSkill[index])
+            .map(installation => installation.agentName),
     );
     const canonicalLocation = await findCanonicalRegistrySkillLocation(
         skillName,
@@ -124,6 +137,15 @@ async function findAllSkillLocations(
     return canonicalLocation === undefined
         ? agentLocations
         : [...agentLocations, canonicalLocation];
+}
+
+async function isLinkToSharedSkill(
+    installation: ManagedSkillHostInstallation,
+): Promise<boolean> {
+    const { installedSkillDirectoryPath, sharedSkillDirectoryPath } = installation;
+
+    return sharedSkillDirectoryPath !== undefined
+        && await resolvesToSamePath(installedSkillDirectoryPath, sharedSkillDirectoryPath);
 }
 
 async function findAgentSkillLocations(

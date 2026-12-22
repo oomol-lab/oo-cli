@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -66,8 +66,11 @@ describe("skills adopt command", () => {
                 "vpn-profile-compiler",
             );
 
+            const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+
             await Promise.all([
                 mkdir(universalHomeDirectory, { recursive: true }),
+                mkdir(claudeHomeDirectory, { recursive: true }),
                 mkdir(sourceDirectoryPath, { recursive: true }),
             ]);
             await Bun.write(join(sourceDirectoryPath, "compile.ts"), "export {};\n");
@@ -100,6 +103,10 @@ describe("skills adopt command", () => {
                 "name: vpn-profile-compiler\n",
             );
             await expect(stat(join(sourceDirectoryPath, "compile.ts"))).resolves.toBeDefined();
+            expect(await realpath(resolveManagedSkillDirectoryPath(
+                claudeHomeDirectory,
+                "vpn-profile-compiler",
+            ))).toBe(await realpath(targetDirectoryPath));
         });
     });
 

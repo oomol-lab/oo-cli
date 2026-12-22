@@ -1,5 +1,7 @@
 import type { BundledSkillAgentName } from "./managed-skill-agents.ts";
 
+import { lstat, realpath } from "node:fs/promises";
+import { removePath } from "./bundled-skill-filesystem.ts";
 import {
     availableBundledSkillAgentNames,
     resolveManagedSkillAgentHomeDirectory,
@@ -14,10 +16,24 @@ import {
     readSkillDirectoryState,
 } from "./skill-directory-state.ts";
 
-export interface LocalSkillSource {
+interface LocalSkillLocation {
     agentName: BundledSkillAgentName;
-    name: string;
     path: string;
+}
+
+export interface LocalSkillSource extends LocalSkillLocation {
+    /**
+     * Other agents that reach this same skill through a link. They hold no
+     * skill of their own, so they never count as separate sources.
+     */
+    links: LocalSkillLocation[];
+    name: string;
+}
+
+interface LocalSkillEntry extends LocalSkillLocation {
+    isLink: boolean;
+    name: string;
+    realPath: string;
 }
 
 export interface LocalSkillSourceContext {
@@ -42,17 +58,40 @@ export async function listLocalSkillSources(
         agentName?: BundledSkillAgentName;
     } = {},
 ): Promise<LocalSkillSource[]> {
-    const agentNames = options.agentName === undefined
-        ? availableBundledSkillAgentNames
-        : [options.agentName];
-
-    const nestedSources = await Promise.all(
-        agentNames.map(
-            agentName => listAgentLocalSkillSourcesForAgent(context.env, agentName),
+    // Every agent is scanned even when one is requested: its skill may be the
+    // one that other agents link to.
+    const entries = (await Promise.all(
+        availableBundledSkillAgentNames.map(
+            agentName => listAgentLocalSkillEntries(context.env, agentName),
         ),
+    )).flat();
+    const linkedRealPaths = new Set(
+        entries.filter(entry => !entry.isLink).map(entry => entry.realPath),
     );
 
-    return nestedSources.flat().sort(compareLocalSkillSources);
+    return entries
+        .filter(entry => options.agentName === undefined
+            ? !entry.isLink || !linkedRealPaths.has(entry.realPath)
+            : entry.agentName === options.agentName)
+        .map(entry => ({
+            agentName: entry.agentName,
+            links: entry.isLink
+                ? []
+                : entries
+                        .filter(other => other.isLink && other.realPath === entry.realPath)
+                        .map(({ agentName, path }) => ({ agentName, path })),
+            name: entry.name,
+            path: entry.path,
+        }))
+        .sort(compareLocalSkillSources);
+}
+
+// Removes a local skill together with the links to it. The links go first, so
+// that none of them is left dangling.
+export async function removeLocalSkillSource(source: LocalSkillSource): Promise<void> {
+    for (const { path } of [...source.links, source]) {
+        await removePath(path);
+    }
 }
 
 export async function isLocalSkillDirectory(
@@ -63,14 +102,14 @@ export async function isLocalSkillDirectory(
     return managedMetadataOfKind(state, "local") !== undefined;
 }
 
-async function listAgentLocalSkillSourcesForAgent(
+async function listAgentLocalSkillEntries(
     env: Record<string, string | undefined>,
     agentName: BundledSkillAgentName,
-): Promise<LocalSkillSource[]> {
+): Promise<LocalSkillEntry[]> {
     const homeDirectory = resolveManagedSkillAgentHomeDirectory(env, agentName);
     const skillsDirectoryPath = resolveManagedSkillsDirectoryPath(homeDirectory);
     const skillNames = await readSkillsDirectoryEntries(skillsDirectoryPath);
-    const sources = await Promise.all(
+    const entries = await Promise.all(
         skillNames.map(async (skillName) => {
             const path = resolveManagedSkillDirectoryPath(homeDirectory, skillName);
 
@@ -80,13 +119,15 @@ async function listAgentLocalSkillSourcesForAgent(
 
             return {
                 agentName,
+                isLink: (await lstat(path)).isSymbolicLink(),
                 name: skillName,
                 path,
-            } satisfies LocalSkillSource;
+                realPath: await realpath(path),
+            } satisfies LocalSkillEntry;
         }),
     );
 
-    return sources.filter(source => source !== undefined);
+    return entries.filter(entry => entry !== undefined);
 }
 
 function compareLocalSkillSources(

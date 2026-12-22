@@ -1566,7 +1566,19 @@ missing), and for every other supported host directory that already exists.
   under `<config-dir>/skills/registry/<skill-id>`, `oo` publishes that copy to
   any newly detected supported host that is missing it.
 - Local skills: agent-native local skills are not synchronized during startup.
-  A local skill belongs to the agent skill directory where it was created.
+  A local skill belongs to the agent skill directory where it was created; one
+  created in `~/.agents/skills` is linked into the other agents at that time.
+- One copy, linked: every bundled and registry skill is stored once, under
+  `~/.agents/skills/<skill-id>`, and each other host receives a symbolic link to
+  that copy (a junction on Windows). All agents therefore read the same skill
+  files. A host receives a real copy instead when its home is set through
+  `HERMES_HOME` or `OPENCLAW_HOME`, when `~/.agents/skills` is unusable, when
+  the same path there holds something other than the same version of the same
+  oo-managed skill, or when the file system refuses the link.
+- Restoring links: at startup, a host copy that matches the shared copy exactly
+  is replaced with a link, for example after an older `oo` release wrote one copy
+  per agent. A copy with local edits is kept until the skill is next installed,
+  updated, repaired, or refreshed.
 - Unusable host directories: a supported host is skipped when its skill
   directory path is occupied by something `oo` cannot create a directory at,
   such as a symbolic link whose target has been removed or a regular file. The
@@ -1578,7 +1590,7 @@ missing), and for every other supported host directory that already exists.
   reported under the more specific agent: the universal `~/.agents` host yields
   to a detected agent that shares its directory.
 - Migration: startup synchronization does not rewrite same-version legacy
-  symlink targets. Use `oo skills add` for bundled skills and
+  symlinks that point into `<config-dir>`. Use `oo skills add` for bundled skills and
   `oo skills update` for registry skills to replace legacy symlinks explicitly.
   Successful `oo install` and `oo update` workflows run both maintenance steps.
 - Safety: startup synchronization does not fetch registry data, does not
@@ -1637,7 +1649,8 @@ requested. `oo skills list` is accepted as an alias for backwards compatibility.
   - `controlled` — the host directory is oo-managed and its contents match the
     canonical source.
   - `modified` — the host directory is oo-managed but its contents have been
-    edited locally.
+    edited locally. An edit to the shared `~/.agents/skills` copy shows up on
+    every host linked to it.
   - `non-managed` — the host directory exists with the same name as an
     oo-managed skill but has no `.oo-metadata.json` of its own.
   - `unknown` — metadata cannot be parsed, the source path is unavailable, or
@@ -1717,7 +1730,8 @@ Print the local path for an installed skill.
   `<config-dir>/skills/registry/<skill-id>`.
 - Match rule: a candidate matches when it contains `SKILL.md`. The command does
   not validate skill frontmatter or `.oo-metadata.json`; publish performs that
-  validation.
+  validation. Without `--agent`, an agent that links to the
+  `~/.agents/skills/<skill-id>` copy is not a separate match.
 - Output: when exactly one candidate matches, stdout is that path plus a
   newline. When no candidates match, or multiple candidates match, the command
   exits non-zero. Ambiguous errors list the candidate paths and tell callers to
@@ -1769,8 +1783,11 @@ Initialize one local skill in the selected agent's own skill directory.
   `SKILL.md` frontmatter.
 - Target directory: the skill is created at the selected agent's
   `<agent-home>/skills/<skill-id>`.
-- Publication mode: the command does not copy the new local skill to other
-  agents.
+- Publication mode: with `--agent universal`, the new skill is also linked into
+  every other available agent that has no skill of that name, so they all use
+  the same files. A home set through `HERMES_HOME` or `OPENCLAW_HOME` is not
+  linked; create the skill with that `--agent` instead. With any other `--agent`,
+  the skill stays in that agent only.
 - Failure behavior: if the selected agent home does not exist, or if the target
   directory already exists, the command exits non-zero before writing the skill
   and suggests `oo skills adopt` for existing workflow directories.
@@ -1815,6 +1832,8 @@ overwriting the workflow implementation.
 - Validation: after writing the skill contract and local metadata, the command
   validates the adopted skill directory and prints validation warnings to
   stderr.
+- Publication mode: a skill adopted in `~/.agents/skills` is linked into the other
+  agents in the same way as `oo skills init --agent universal`.
 - Output: text output prints the adopted skill id and target path.
 
 ### `oo skills validate <path>`
@@ -1892,8 +1911,8 @@ Convert one skill into an OOMOL package and run the publish step.
 - Registry writeback: after publishing an oo-managed registry skill, the command
   updates registry ownership metadata. If the source path is not canonical
   registry storage, it replaces `<config-dir>/skills/registry/<skill-id>` with
-  the published source, then copies canonical storage to every available
-  supported agent. If no supported agent home is available, publish and
+  the published source, then publishes canonical storage to every
+  available supported agent. If no supported agent home is available, publish and
   canonical writeback still succeed.
 - Output: on success, text output prints the skill id, final package specifier,
   selected visibility (`private` or `public`), and the Hub package URL
@@ -2054,16 +2073,15 @@ Install bundled or published skills into supported local skill directories.
 - Notes: when a package publishes multiple skills, the command installs all of
   them; when it publishes exactly one skill, that single skill is installed.
 - Canonical directory: bundled skills are materialized under
-  `<config-dir>/skills/bundled/<agent>/<skill-id>`, where `<config-dir>` is the
-  directory that contains `settings.toml` and `<agent>` is `universal`,
-  `claude`, `hermes`, `codebuddy`, `workbuddy`, `trae`, `trae-cn`,
-  `openclaw`, `qoderwork`, or `deepseek-tui`.
+  `<config-dir>/skills/bundled/universal/<skill-id>`, where `<config-dir>` is the
+  directory that contains `settings.toml`. Every agent uses this one rendering.
 - Canonical directory: published skills are materialized to
   `<config-dir>/skills/registry/<skill-id>`.
 - Migration: on first run after upgrading, `oo skills install` removes legacy
   canonical directories left over from earlier releases (`claude-skills/`,
-  `openclaw-skills/`, and any bundled or registry skill directory that
-  lived directly under `skills/`). Bundled skills are rebuilt automatically in
+  `openclaw-skills/`, any bundled or registry skill directory that lived
+  directly under `skills/`, and the per-agent directories under
+  `skills/bundled/` other than `universal`). Bundled skills are rebuilt automatically in
   the new layout; previously-installed published skills must be reinstalled
   with `oo skills install <packageName>`.
 - Target directory: bundled and published skills are published to the universal
@@ -2083,9 +2101,11 @@ Install bundled or published skills into supported local skill directories.
   the command creates that root before publishing the selected skill.
 - Path rule: published skill names are accepted only when their resolved
   canonical and target directories remain under those local `skills` roots.
-- Installation mode: bundled and published skills are copied into every target
-  skills directory. Existing oo-managed symlink targets from older releases are
-  replaced with copied directories when the skill is installed, refreshed, or
+- Installation mode: bundled and published skills are copied into
+  `~/.agents/skills/<skill-id>`, and every other target is a symbolic link to
+  that copy (a junction on Windows). A target that cannot link receives a real
+  copy; see "One copy, linked" above. Existing oo-managed copies and symlinks
+  from older releases are replaced when the skill is installed, refreshed, or
   updated explicitly.
 - Metadata: new bundled and registry writes include a hidden
   `.oo-metadata.json` file with an oo source marker and schema version.
@@ -2225,7 +2245,8 @@ Update installed oo-managed published skills.
 - `skills[].status` (update JSON): `updated | repaired | current | failed`.
   - `updated`: the version was bumped on at least one host.
   - `repaired`: the version did not change, but a host publication was
-    rewritten (legacy symlink, metadata drift, etc.).
+    rewritten (a symlink that does not point to the shared copy, metadata
+    drift, etc.).
   - `current`: no host needed any write.
 - `error.code` enum (update JSON): `not_authenticated` / `no_supported_hosts`
   / `invalid_path` / `bundled_unsupported` / `package_not_installed`
@@ -2311,12 +2332,13 @@ directory.
   - `update-available` — registry latest is newer than the installed
     version; `oo skills update` will upgrade.
   - `up-to-date` — installed version matches the registry latest, **and**
-    all host directories match the canonical publication.
+    all hosts hold the canonical publication, as a link to the shared
+    `~/.agents/skills` copy or as a real copy.
   - `repair-required` — installed version equals the registry latest, but
     the host publication has drifted from the canonical layout in a way
     that `oo skills update` would rewrite. Concretely this fires when the
-    host directory is a legacy symlink (instead of a real copy) or when
-    its `.oo-metadata.json` records a different package/version than the
+    host directory is a symlink that does not point to the shared
+    `~/.agents/skills` copy or when its `.oo-metadata.json` records a different package/version than the
     canonical metadata. **Content-level changes to host files are not
     detected here**; run `oo skills info --json` to inspect host
     `controlState` for content drift.
@@ -2605,7 +2627,9 @@ Remove oo-managed skills from supported local skill directories.
 - Arguments: one or more names may be provided and may mix skill names and
   package names, e.g. `oo skills remove @scope/pkg other-skill`.
 - Options: `--agent <agent>` narrows local skill removal to one supported
-  agent. It is used to disambiguate same-name local skills across agents.
+  agent. It is used to disambiguate same-name local skills across agents. When
+  that agent only links to the skill in `~/.agents/skills`, just the link is
+  removed. Removing the skill itself also removes the links to it.
 - Name resolution: each name is first treated as a skill name. The command
   checks bundled skills, agent-native local skills, and published registry
   installations for that name. When a registry and a local skill share the
@@ -2632,7 +2656,7 @@ Remove oo-managed skills from supported local skill directories.
   non-zero, and does not remove any local skill. If exactly one local match
   exists, it is removed.
 - Canonical directory removed: bundled skills remove
-  `<config-dir>/skills/bundled/<agent>/<skill>` for each installed agent.
+  `<config-dir>/skills/bundled/universal/<skill>`.
   Published skills remove `<config-dir>/skills/registry/<skill>`.
 - Target directory removed: bundled and published skills are removed from every
   existing supported host directory, currently
@@ -2643,7 +2667,7 @@ Remove oo-managed skills from supported local skill directories.
   `~/.trae-cn/skills/<skill>`,
   `${OPENCLAW_HOME:-~/.openclaw}/skills/<skill>`,
   `~/.qoderwork/skills/<skill>`, and `~/.deepseek/skills/<skill>`. Local skills
-  remove only the selected agent-native local directory.
+  remove only the selected agent-native local directory and the links to it.
 - Path rule: `[skill]` must resolve to child directories under those local
   `skills` roots. Names that escape those roots are rejected.
 - Notes: when no supported target has a managed installation and no matching
@@ -2680,10 +2704,10 @@ copy from the trusted local source.
 - Source priority:
   - If `<skill>` is a bundled skill name (`oo`, `oo-find-skills`,
     `oo-create-skill`, `oo-publish-skill`), the command re-materializes the
-    per-agent bundled canonical source from the CLI's embedded assets, then
+    bundled canonical source from the CLI's embedded assets, then
     publishes that canonical source to the target agent. A repair on a bundled
     skill therefore **also** refreshes the canonical bundled storage at
-    `<config-dir>/skills/bundled/<agent>/<skill>`.
+    `<config-dir>/skills/bundled/universal/<skill>`.
   - Otherwise, the command checks
     `<config-dir>/skills/registry/<skill>` for managed registry metadata. If
     found, the command publishes the canonical registry source to the target
@@ -2695,6 +2719,11 @@ copy from the trusted local source.
     `(skill, agent)` pair surfaces as a per-pair failure with
     `error.code: source_not_found`. The command does not fall back to copying
     from one host's installed directory into another.
+- Shared copy: an agent other than `universal` links to the
+  `~/.agents/skills/<skill>` copy, so repairing it also rewrites that copy, and
+  every other agent linked to it sees the repaired content. When that path holds
+  a skill that is not the same kind of oo-managed skill, it is left alone and the
+  agent receives a real copy, unless `universal` is itself a target.
 - Overwrite semantics: the target host directory is rewritten regardless of
   whether it is currently managed, manually modified, has corrupt metadata, or
   is an unmanaged same-name directory. `repair` carries `--force`-style

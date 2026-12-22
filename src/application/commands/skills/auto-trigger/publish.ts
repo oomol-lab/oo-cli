@@ -1,7 +1,7 @@
 import type { CliExecutionContext } from "../../../contracts/cli.ts";
 import type { SkillAutoTriggerPolicy } from "../auto-trigger-policy.ts";
 import type { BundledSkillName } from "../embedded-assets.ts";
-import type { ManagedSkillHost } from "../managed-skill-hosts.ts";
+import type { ManagedSkillHostInstallation } from "../managed-skill-hosts.ts";
 import type { SkillAutoTriggerPublication } from "./report.ts";
 
 import { isBundledSkillAutoSyncEnabled } from "../../../schemas/settings.ts";
@@ -10,13 +10,17 @@ import { availableBundledSkillNames } from "../embedded-assets.ts";
 import {
     createMissingManagedSkillHostError,
     resolveAvailableManagedSkillHosts,
-    resolveManagedSkillHostInstallation,
+    resolveManagedSkillHostInstallations,
 } from "../managed-skill-hosts.ts";
-import { publishManagedBundledSkill } from "../shared.ts";
+import { writeBundledSkillCanonical } from "../shared.ts";
 import {
     isBundledSkillDirectoryWritable,
     readSkillDirectoryState,
 } from "../skill-directory-state.ts";
+import {
+    publishSkillInstallation,
+    sortSharedInstallationsFirst,
+} from "../skill-publication.ts";
 
 type SkillAutoTriggerPublishContext = Pick<
     CliExecutionContext,
@@ -56,34 +60,57 @@ export async function publishBundledSkillsForAutoTrigger(
     const installedOnly = !isBundledSkillAutoSyncEnabled(
         await context.settingsStore.read(),
     );
-    const publications = await Promise.all(
-        hosts.flatMap(host =>
-            availableBundledSkillNames.map(skillName =>
-                publishOneBundledSkill(host, skillName, autoTriggerPolicy, {
+    const publicationsBySkill = await Promise.all(
+        availableBundledSkillNames.map(async (skillName) => {
+            const publications: Array<SkillAutoTriggerPublication | undefined> = [];
+            // Hosts share one canonical source, written at most once and only
+            // when some host is going to be published.
+            let canonicalSource: Promise<string> | undefined;
+
+            for (const installation of sortSharedInstallationsFirst(
+                resolveManagedSkillHostInstallations(hosts, skillName),
+            )) {
+                publications.push(await publishOneBundledSkill(installation, skillName, {
                     context,
                     installedOnly,
-                }),
-            ),
-        ),
+                    writeCanonicalSource: () => {
+                        canonicalSource ??= writeBundledSkillCanonical({
+                            autoTriggerPolicy,
+                            settingsFilePath: context.settingsStore.getFilePath(),
+                            skillName,
+                            version: context.version,
+                        });
+
+                        return canonicalSource;
+                    },
+                }));
+            }
+
+            return publications;
+        }),
     );
 
-    return publications.filter(publication => publication !== undefined);
+    // Reported host by host, each with its skills in embedded order.
+    return hosts
+        .flatMap((_, hostIndex) => publicationsBySkill.map(
+            publications => publications[hostIndex],
+        ))
+        .filter(publication => publication !== undefined);
 }
 
 async function publishOneBundledSkill(
-    host: ManagedSkillHost,
+    installation: ManagedSkillHostInstallation,
     skillName: BundledSkillName,
-    autoTriggerPolicy: SkillAutoTriggerPolicy,
     options: {
         context: SkillAutoTriggerPublishContext;
         installedOnly: boolean;
+        writeCanonicalSource: () => Promise<string>;
     },
 ): Promise<SkillAutoTriggerPublication | undefined> {
     const { context } = options;
-    const settingsFilePath = context.settingsStore.getFilePath();
-    const installation = resolveManagedSkillHostInstallation(host, skillName);
+    const { agentName } = installation;
     const logFields = {
-        agentName: host.agentName,
+        agentName,
         path: installation.installedSkillDirectoryPath,
         skillName,
     };
@@ -93,9 +120,8 @@ async function publishOneBundledSkill(
             readSkillDirectoryState(installation.installedSkillDirectoryPath),
             readSkillDirectoryState(
                 resolveBundledSkillCanonicalDirectoryPath(
-                    settingsFilePath,
+                    context.settingsStore.getFilePath(),
                     skillName,
-                    host.agentName,
                 ),
             ),
         ]);
@@ -129,19 +155,15 @@ async function publishOneBundledSkill(
                 "Auto-trigger publication skipped because the target is not managed by oo.",
             );
 
-            return { agent: host.agentName, skill: skillName, status: "skipped" };
+            return { agent: agentName, skill: skillName, status: "skipped" };
         }
 
-        await publishManagedBundledSkill({
-            agentName: host.agentName,
-            autoTriggerPolicy,
-            homeDirectory: host.homeDirectory,
-            settingsFilePath,
-            skillName,
-            version: context.version,
+        await publishSkillInstallation({
+            canonicalSkillDirectoryPath: await options.writeCanonicalSource(),
+            installation,
         });
 
-        return { agent: host.agentName, skill: skillName, status: "published" };
+        return { agent: agentName, skill: skillName, status: "published" };
     }
     catch (error) {
         context.logger.warn(
@@ -149,6 +171,6 @@ async function publishOneBundledSkill(
             "Auto-trigger publication failed.",
         );
 
-        return { agent: host.agentName, skill: skillName, status: "failed" };
+        return { agent: agentName, skill: skillName, status: "failed" };
     }
 }

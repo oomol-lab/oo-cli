@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { isNodeNotFoundError, removePath } from "./bundled-skill-filesystem.ts";
 import {
     canonicalBundledSkillsDirectoryName,
+    canonicalBundledSkillsRenderingName,
     canonicalLocalSkillsDirectoryName,
     canonicalRegistrySkillsDirectoryName,
     managedSkillsDirectoryName,
@@ -14,6 +15,7 @@ import {
 type LegacyCanonicalKind
     = | "claudeSkillsRoot"
         | "legacySkillsChild"
+        | "perAgentBundledChild"
         | "openClawSkillsRoot";
 
 interface LegacyCanonicalCandidate {
@@ -63,8 +65,31 @@ async function collectLegacyCanonicalCandidates(
     configDirectoryPath: string,
     logger: Pick<Logger, "warn">,
 ): Promise<LegacyCanonicalCandidate[]> {
-    const [legacySkillsChildren, claudeRootPath, openClawRootPath] = await Promise.all([
-        readLegacySkillsChildren(configDirectoryPath, logger),
+    const skillsDirectoryPath = join(configDirectoryPath, managedSkillsDirectoryName);
+    const bundledDirectoryPath = join(
+        skillsDirectoryPath,
+        canonicalBundledSkillsDirectoryName,
+    );
+    const [
+        legacySkillsChildren,
+        perAgentBundledChildren,
+        claudeRootPath,
+        openClawRootPath,
+    ] = await Promise.all([
+        readChildDirectoriesExcept(
+            skillsDirectoryPath,
+            [
+                canonicalBundledSkillsDirectoryName,
+                canonicalLocalSkillsDirectoryName,
+                canonicalRegistrySkillsDirectoryName,
+            ],
+            logger,
+        ),
+        readChildDirectoriesExcept(
+            bundledDirectoryPath,
+            [canonicalBundledSkillsRenderingName],
+            logger,
+        ),
         readDirectoryIfPresent(
             join(configDirectoryPath, legacyClaudeBundledSkillsDirectoryName),
             logger,
@@ -93,37 +118,39 @@ async function collectLegacyCanonicalCandidates(
     for (const entryName of legacySkillsChildren) {
         candidates.push({
             kind: "legacySkillsChild",
-            path: join(configDirectoryPath, managedSkillsDirectoryName, entryName),
+            path: join(skillsDirectoryPath, entryName),
+        });
+    }
+
+    for (const entryName of perAgentBundledChildren) {
+        candidates.push({
+            kind: "perAgentBundledChild",
+            path: join(bundledDirectoryPath, entryName),
         });
     }
 
     return candidates;
 }
 
-async function readLegacySkillsChildren(
-    configDirectoryPath: string,
+async function readChildDirectoriesExcept(
+    directoryPath: string,
+    retainedNames: readonly string[],
     logger: Pick<Logger, "warn">,
 ): Promise<string[]> {
-    const skillsDirectoryPath = join(configDirectoryPath, managedSkillsDirectoryName);
-
     try {
-        const entries = await readdir(skillsDirectoryPath, { withFileTypes: true });
+        const entries = await readdir(directoryPath, { withFileTypes: true });
 
         return entries
             .filter(entry => entry.isDirectory() || entry.isSymbolicLink())
             .map(entry => entry.name)
-            .filter(name =>
-                name !== canonicalBundledSkillsDirectoryName
-                && name !== canonicalLocalSkillsDirectoryName
-                && name !== canonicalRegistrySkillsDirectoryName,
-            );
+            .filter(name => !retainedNames.includes(name));
     }
     catch (error) {
         if (!isNodeNotFoundError(error)) {
             logger.warn(
                 {
                     err: error,
-                    path: skillsDirectoryPath,
+                    path: directoryPath,
                 },
                 "Failed to inspect legacy canonical skills directory.",
             );

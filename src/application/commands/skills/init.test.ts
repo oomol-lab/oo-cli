@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -385,29 +385,24 @@ describe("skills init command", () => {
         }
     });
 
-    test("does not copy a new local skill to other agents", async () => {
+    test("links a new universal skill into the other agents without touching existing names", async () => {
         const sandbox = await createCliSandbox();
-        const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");
-        const codeBuddyHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "codebuddy");
-        const universalSkillDirectoryPath = resolveManagedSkillDirectoryPath(
-            universalHomeDirectory,
-            "single-agent-skill",
-        );
-        const codeBuddySkillDirectoryPath = resolveManagedSkillDirectoryPath(
-            codeBuddyHomeDirectory,
-            "single-agent-skill",
-        );
+        const [universalPath, claudePath, hermesPath] = (["universal", "claude", "hermes"] as const)
+            .map(agentName => resolveManagedSkillDirectoryPath(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                "shared-skill",
+            )) as [string, string, string];
 
         try {
-            await Promise.all([
-                mkdir(universalHomeDirectory, { recursive: true }),
-                mkdir(codeBuddyHomeDirectory, { recursive: true }),
-            ]);
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal"));
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"));
+            await mkdir(hermesPath, { recursive: true });
+            await writeFile(join(hermesPath, "SKILL.md"), "mine\n");
 
             const result = await sandbox.run([
                 "skills",
                 "init",
-                "single-agent-skill",
+                "shared-skill",
                 "--agent",
                 "universal",
                 "--description",
@@ -415,12 +410,44 @@ describe("skills init command", () => {
             ]);
 
             expect(result.exitCode).toBe(0);
-            expect(await readFile(join(universalSkillDirectoryPath, ".oo-metadata.json"), "utf8")).toBe(
-                renderSkillMetadataJson(createLocalSkillMetadata()),
+            expect(result.stdout).toBe(
+                `Initialized skill shared-skill at ${universalPath}.\n`,
             );
-            await expect(stat(codeBuddySkillDirectoryPath)).rejects.toMatchObject({
-                code: "ENOENT",
-            });
+            expect((await lstat(claudePath)).isSymbolicLink()).toBeTrue();
+            expect(await realpath(claudePath)).toBe(await realpath(universalPath));
+            expect((await lstat(hermesPath)).isSymbolicLink()).toBeFalse();
+            expect(await readFile(join(hermesPath, "SKILL.md"), "utf8")).toBe("mine\n");
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("keeps a skill created for one agent out of the other agents", async () => {
+        const sandbox = await createCliSandbox();
+
+        try {
+            for (const agentName of ["universal", "claude", "codebuddy"] as const) {
+                await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName));
+            }
+
+            const result = await sandbox.run([
+                "skills",
+                "init",
+                "single-agent-skill",
+                "--agent",
+                "claude",
+                "--description",
+                "Use a known package workflow.",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            for (const agentName of ["universal", "codebuddy"] as const) {
+                await expect(lstat(resolveManagedSkillDirectoryPath(
+                    resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                    "single-agent-skill",
+                ))).rejects.toMatchObject({ code: "ENOENT" });
+            }
         }
         finally {
             await sandbox.cleanup();

@@ -14,16 +14,12 @@ import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { CliUserError } from "../../contracts/cli.ts";
 import { readSkillAutoTriggerPolicy } from "./auto-trigger-policy.ts";
-import {
-    publishBundledSkillInstallation,
-    removePath,
-} from "./bundled-skill-filesystem.ts";
+import { removePath } from "./bundled-skill-filesystem.ts";
 import {
     writeInstalledBundledSkillMetadata,
 } from "./bundled-skill-observation.ts";
 import {
     resolveBundledSkillCanonicalDirectoryPath,
-    resolveBundledSkillDirectoryPath,
 } from "./bundled-skill-paths.ts";
 import {
     availableBundledSkillNames,
@@ -39,6 +35,10 @@ import {
     isBundledSkillDirectoryWritable,
     readSkillDirectoryState,
 } from "./skill-directory-state.ts";
+import {
+    publishSkillInstallation,
+    sortSharedInstallationsFirst,
+} from "./skill-publication.ts";
 
 export interface BundledSkillHostInstallation extends ManagedSkillHostInstallation {
     canonicalSkillDirectoryPath: string;
@@ -73,25 +73,29 @@ export async function installBundledSkill(
         context.settingsStore,
     );
 
-    for (const installation of installations) {
-        const installedSkillDirectoryPath = await publishManagedBundledSkill({
-            agentName: installation.agentName,
-            autoTriggerPolicy,
-            homeDirectory: installation.homeDirectory,
-            settingsFilePath: context.settingsStore.getFilePath(),
-            skillName,
-            version: context.version,
+    const canonicalSkillDirectoryPath = await writeBundledSkillCanonical({
+        autoTriggerPolicy,
+        settingsFilePath: context.settingsStore.getFilePath(),
+        skillName,
+        version: context.version,
+    });
+
+    for (const installation of sortSharedInstallationsFirst(installations)) {
+        const publicationMode = await publishSkillInstallation({
+            canonicalSkillDirectoryPath,
+            installation,
         });
 
         publications.push({
             agentName: installation.agentName,
-            path: installedSkillDirectoryPath,
+            path: installation.installedSkillDirectoryPath,
         });
         context.logger.info(
             {
                 agentName: installation.agentName,
-                canonicalPath: installation.canonicalSkillDirectoryPath,
-                path: installedSkillDirectoryPath,
+                canonicalPath: canonicalSkillDirectoryPath,
+                path: installation.installedSkillDirectoryPath,
+                publicationMode,
                 skillName,
                 version: context.version,
             },
@@ -105,79 +109,25 @@ export async function installBundledSkill(
     };
 }
 
-// Rewrites the canonical copy and republishes it into the agent home. The
+// Rewrites the one canonical copy every host is published from. The
 // auto-trigger policy is required rather than defaulted: this is the only path
 // by which a policy change reaches disk, so a caller that forgets it would
 // silently publish skills that ignore the user's configuration.
-export async function publishManagedBundledSkill(options: {
-    agentName: BundledSkillAgentName;
+export async function writeBundledSkillCanonical(options: {
     autoTriggerPolicy: SkillAutoTriggerPolicy;
-    homeDirectory: string;
     settingsFilePath: string;
     skillName: BundledSkillName;
     version: string;
 }): Promise<string> {
-    const installationPaths = await writeBundledSkillCanonicalInstallation(options);
-
-    await publishBundledSkillInstallation(installationPaths);
-
-    return installationPaths.installedSkillDirectoryPath;
-}
-
-export async function resolveAvailableBundledSkillHostInstallations(
-    context: Pick<CliExecutionContext, "env" | "settingsStore">,
-    skillName: BundledSkillName,
-): Promise<BundledSkillHostInstallation[]> {
-    const settingsFilePath = context.settingsStore.getFilePath();
-    const hosts = await resolveAvailableManagedSkillHosts(context.env);
-
-    return hosts.map(host => ({
-        ...resolveManagedSkillHostInstallation(host, skillName),
-        canonicalSkillDirectoryPath: resolveBundledSkillCanonicalDirectoryPath(
-            settingsFilePath,
-            skillName,
-            host.agentName,
-        ),
-    }) satisfies BundledSkillHostInstallation);
-}
-
-export function isBundledSkillName(value: string): value is BundledSkillName {
-    return availableBundledSkillNames.includes(value as BundledSkillName);
-}
-
-// A bare argument is treated directly as a registry package specifier (rather
-// than a skill name) when it is a scoped package identity: it starts with "@"
-// and contains a "/" separator. Skill names never contain a path separator, so
-// this disambiguation never collides with a real skill name.
-export function isScopedPackageName(value: string): boolean {
-    return value.startsWith("@") && value.includes("/");
-}
-
-async function writeBundledSkillCanonicalInstallation(options: {
-    agentName: BundledSkillAgentName;
-    autoTriggerPolicy: SkillAutoTriggerPolicy;
-    homeDirectory: string;
-    settingsFilePath: string;
-    skillName: BundledSkillName;
-    version: string;
-}): Promise<{
-    canonicalSkillDirectoryPath: string;
-    installedSkillDirectoryPath: string;
-}> {
     const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
         options.settingsFilePath,
-        options.skillName,
-        options.agentName,
-    );
-    const installedSkillDirectoryPath = resolveBundledSkillDirectoryPath(
-        options.homeDirectory,
         options.skillName,
     );
 
     await removePath(canonicalSkillDirectoryPath);
     await mkdir(canonicalSkillDirectoryPath, { recursive: true });
 
-    for (const file of getBundledSkillFiles(options.skillName, options.agentName)) {
+    for (const file of getBundledSkillFiles(options.skillName)) {
         const destinationPath = join(
             canonicalSkillDirectoryPath,
             file.relativePath,
@@ -197,10 +147,35 @@ async function writeBundledSkillCanonicalInstallation(options: {
         },
     );
 
-    return {
-        canonicalSkillDirectoryPath,
-        installedSkillDirectoryPath,
-    };
+    return canonicalSkillDirectoryPath;
+}
+
+export async function resolveAvailableBundledSkillHostInstallations(
+    context: Pick<CliExecutionContext, "env" | "settingsStore">,
+    skillName: BundledSkillName,
+): Promise<BundledSkillHostInstallation[]> {
+    const settingsFilePath = context.settingsStore.getFilePath();
+    const hosts = await resolveAvailableManagedSkillHosts(context.env);
+
+    return hosts.map(host => ({
+        ...resolveManagedSkillHostInstallation(host, skillName),
+        canonicalSkillDirectoryPath: resolveBundledSkillCanonicalDirectoryPath(
+            settingsFilePath,
+            skillName,
+        ),
+    }) satisfies BundledSkillHostInstallation);
+}
+
+export function isBundledSkillName(value: string): value is BundledSkillName {
+    return availableBundledSkillNames.includes(value as BundledSkillName);
+}
+
+// A bare argument is treated directly as a registry package specifier (rather
+// than a skill name) when it is a scoped package identity: it starts with "@"
+// and contains a "/" separator. Skill names never contain a path separator, so
+// this disambiguation never collides with a real skill name.
+export function isScopedPackageName(value: string): boolean {
+    return value.startsWith("@") && value.includes("/");
 }
 
 async function validateBundledSkillInstallationTarget(

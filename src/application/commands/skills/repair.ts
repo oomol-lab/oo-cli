@@ -4,12 +4,12 @@ import type {
 } from "../../contracts/cli.ts";
 import type { SkillAutoTriggerPolicy } from "./auto-trigger-policy.ts";
 import type { BundledSkillAgentName, BundledSkillName } from "./embedded-assets.ts";
+import type { ManagedSkillHost, ManagedSkillHostInstallation } from "./managed-skill-hosts.ts";
 import { z } from "zod";
 import { CliUserError } from "../../contracts/cli.ts";
 import { bucketTelemetryCount } from "../../telemetry/buckets.ts";
 import { writeLine } from "../shared/output.ts";
 import { readSkillAutoTriggerPolicy } from "./auto-trigger-policy.ts";
-import { publishBundledSkillInstallation } from "./bundled-skill-filesystem.ts";
 import { directoryExists } from "./bundled-skill-observation.ts";
 import { resolveBundledSkillCanonicalDirectoryPath } from "./bundled-skill-paths.ts";
 import { listLocalSkillSources } from "./local-skill-source.ts";
@@ -18,25 +18,29 @@ import {
     parseManagedSkillAgentOption,
     readManagedSkillAgentLabel,
     readManagedSkillAgentLabels,
-    resolveManagedSkillAgentHomeDirectory,
 } from "./managed-skill-agents.ts";
 import {
     createMissingManagedSkillHostError,
     resolveAvailableManagedSkillHosts,
+    resolveManagedSkillHost,
+    resolveManagedSkillHostInstallations,
 } from "./managed-skill-hosts.ts";
 import {
     isManagedSkillPathContained,
     resolveManagedSkillCanonicalDirectoryPath,
-    resolveManagedSkillDirectoryPath,
 } from "./managed-skill-paths.ts";
 import {
     isBundledSkillName,
-    publishManagedBundledSkill,
+    writeBundledSkillCanonical,
 } from "./shared.ts";
 import {
     managedMetadataOfKind,
     readSkillDirectoryState,
 } from "./skill-directory-state.ts";
+import {
+    publishSkillInstallation,
+    sortSharedInstallationsFirst,
+} from "./skill-publication.ts";
 
 interface SkillsRepairInput {
     agent?: string[];
@@ -135,13 +139,13 @@ export const skillsRepairCommand: CliCommandDefinition<SkillsRepairInput> = {
             throw new CliUserError("errors.skills.repair.skillRequired", 2);
         }
 
-        const agentNames = await resolveRepairAgents(
+        const hosts = await resolveRepairHosts(
             [...new Set(input.agent ?? [])],
             context,
         );
         const sources = await resolveRepairSources(skillNames, context);
         const outcome = await runRepair({
-            agents: agentNames,
+            hosts,
             sources,
             context,
         });
@@ -165,20 +169,20 @@ export const skillsRepairCommand: CliCommandDefinition<SkillsRepairInput> = {
     },
 };
 
-async function resolveRepairAgents(
+async function resolveRepairHosts(
     requested: readonly string[],
     context: CliExecutionContext,
-): Promise<BundledSkillAgentName[]> {
+): Promise<ManagedSkillHost[]> {
     if (requested.length === 0) {
         const hosts = await resolveAvailableManagedSkillHosts(context.env);
 
         if (hosts.length === 0) {
             throw createMissingManagedSkillHostError(context.env);
         }
-        return hosts.map(host => host.agentName);
+        return hosts;
     }
 
-    const validated: BundledSkillAgentName[] = [];
+    const validated: ManagedSkillHost[] = [];
 
     for (const value of requested) {
         const agentName = parseManagedSkillAgentOption(
@@ -189,16 +193,16 @@ async function resolveRepairAgents(
         if (agentName === undefined) {
             throw new CliUserError("errors.skills.list.invalidAgent", 2, { value });
         }
-        const homeDirectory = resolveManagedSkillAgentHomeDirectory(context.env, agentName);
+        const host = await resolveManagedSkillHost(context.env, agentName);
 
-        if (!(await directoryExists(homeDirectory))) {
+        if (!(await directoryExists(host.homeDirectory))) {
             throw createManagedSkillAgentNotInstalledError(
                 agentName,
-                homeDirectory,
+                host.homeDirectory,
                 context.translator,
             );
         }
-        validated.push(agentName);
+        validated.push(host);
     }
 
     return validated;
@@ -285,26 +289,21 @@ async function resolveRepairSources(
 }
 
 interface RunRepairOptions {
-    agents: readonly BundledSkillAgentName[];
+    hosts: readonly ManagedSkillHost[];
     sources: readonly RepairSource[];
     context: CliExecutionContext;
 }
 
 async function runRepair(options: RunRepairOptions): Promise<RepairOutcome> {
-    const pairs: Array<Promise<RepairResultEntry>> = [];
     const autoTriggerPolicy = await readSkillAutoTriggerPolicy(
         options.context.settingsStore,
     );
-
-    for (const source of options.sources) {
-        for (const agentId of options.agents) {
-            pairs.push(
-                repairPair(source, agentId, options.context, autoTriggerPolicy),
-            );
-        }
-    }
-
-    const results = await Promise.all(pairs);
+    const resultsBySource = await Promise.all(
+        options.sources.map(source =>
+            repairSource(source, options.hosts, options.context, autoTriggerPolicy),
+        ),
+    );
+    const results = resultsBySource.flat();
     let repaired = 0;
     let failed = 0;
 
@@ -320,7 +319,7 @@ async function runRepair(options: RunRepairOptions): Promise<RepairOutcome> {
     return {
         summary: {
             requestedSkills: options.sources.length,
-            targetAgents: options.agents.length,
+            targetAgents: options.hosts.length,
             repaired,
             failed,
         },
@@ -328,21 +327,103 @@ async function runRepair(options: RunRepairOptions): Promise<RepairOutcome> {
     };
 }
 
-async function repairPair(
+async function repairSource(
     source: RepairSource,
-    agentId: BundledSkillAgentName,
+    hosts: readonly ManagedSkillHost[],
     context: CliExecutionContext,
     autoTriggerPolicy: SkillAutoTriggerPolicy,
+): Promise<RepairResultEntry[]> {
+    const installations = resolveManagedSkillHostInstallations(hosts, source.skillName);
+    // The canonical source is refreshed once per skill, right before the first
+    // host is published from it.
+    let canonicalSource: Promise<string> | undefined;
+    const prepareCanonicalSource = (
+        resolvedSource: BundledRepairSource | RegistryRepairSource,
+    ): Promise<string> => {
+        canonicalSource ??= prepareRepairSource(
+            resolvedSource,
+            installations,
+            context,
+            autoTriggerPolicy,
+        );
+
+        return canonicalSource;
+    };
+    const entries = new Map<ManagedSkillHostInstallation, RepairResultEntry>();
+
+    for (const installation of sortSharedInstallationsFirst(installations)) {
+        entries.set(
+            installation,
+            await repairInstallation(source, installation, context, prepareCanonicalSource),
+        );
+    }
+
+    return installations.map(installation => entries.get(installation)!);
+}
+
+// Repairing an agent that links to the shared copy means repairing that copy,
+// so it is republished even when the shared host was not requested itself.
+async function prepareRepairSource(
+    source: BundledRepairSource | RegistryRepairSource,
+    installations: readonly ManagedSkillHostInstallation[],
+    context: CliExecutionContext,
+    autoTriggerPolicy: SkillAutoTriggerPolicy,
+): Promise<string> {
+    const canonicalSkillDirectoryPath = source.kind === "bundled"
+        ? await writeBundledSkillCanonical({
+                autoTriggerPolicy,
+                settingsFilePath: context.settingsStore.getFilePath(),
+                skillName: source.skillName,
+                version: context.version,
+            })
+        : source.canonicalDirectoryPath;
+    const sharedSkillDirectoryPath = installations.find(
+        installation => installation.sharedSkillDirectoryPath !== undefined,
+    )?.sharedSkillDirectoryPath;
+
+    if (
+        sharedSkillDirectoryPath === undefined
+        || installations.some(installation =>
+            installation.sharedSkillDirectoryPath === undefined)
+    ) {
+        return canonicalSkillDirectoryPath;
+    }
+
+    const sharedState = await readSkillDirectoryState(sharedSkillDirectoryPath);
+
+    // Not requested, so only a copy oo owns may be rewritten. When it belongs to
+    // somebody else, the requested agents receive their own copies.
+    if (
+        sharedState.kind === "missing"
+        || sharedState.kind === "empty"
+        || managedMetadataOfKind(sharedState, source.kind) !== undefined
+    ) {
+        await publishSkillInstallation({
+            canonicalSkillDirectoryPath,
+            installation: { installedSkillDirectoryPath: sharedSkillDirectoryPath },
+        });
+    }
+
+    return canonicalSkillDirectoryPath;
+}
+
+async function repairInstallation(
+    source: RepairSource,
+    installation: ManagedSkillHostInstallation,
+    context: CliExecutionContext,
+    prepareCanonicalSource: (
+        source: BundledRepairSource | RegistryRepairSource,
+    ) => Promise<string>,
 ): Promise<RepairResultEntry> {
-    const homeDirectory = resolveManagedSkillAgentHomeDirectory(context.env, agentId);
+    const { agentName: agentId, homeDirectory } = installation;
     const settingsFilePath = context.settingsStore.getFilePath();
-    const installedPath = resolveManagedSkillDirectoryPath(homeDirectory, source.skillName);
+    const installedPath = installation.installedSkillDirectoryPath;
     // Unresolved sources surface in JSON as `registry` kind because the
     // unresolved cases (missing/invalid canonical) are all registry source
     // resolution failures; bundled name resolution never fails.
     const kind: RepairSourceKind = source.kind === "bundled" ? "bundled" : "registry";
     const expectedSourcePath = source.kind === "bundled"
-        ? resolveBundledSkillCanonicalDirectoryPath(settingsFilePath, source.skillName, agentId)
+        ? resolveBundledSkillCanonicalDirectoryPath(settingsFilePath, source.skillName)
         : source.kind === "registry"
             ? source.canonicalDirectoryPath
             : source.sourcePath;
@@ -374,22 +455,10 @@ async function repairPair(
     }
 
     try {
-        if (source.kind === "bundled") {
-            await publishManagedBundledSkill({
-                agentName: agentId,
-                autoTriggerPolicy,
-                homeDirectory,
-                settingsFilePath,
-                skillName: source.skillName,
-                version: context.version,
-            });
-        }
-        else {
-            await publishBundledSkillInstallation({
-                canonicalSkillDirectoryPath: source.canonicalDirectoryPath,
-                installedSkillDirectoryPath: installedPath,
-            });
-        }
+        await publishSkillInstallation({
+            canonicalSkillDirectoryPath: await prepareCanonicalSource(source),
+            installation,
+        });
 
         return {
             skill: source.skillName,

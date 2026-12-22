@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
     createCliSandbox,
@@ -10,6 +10,7 @@ import { APP_NAME } from "../../config/app-config.ts";
 import {
     parseTelemetryRowPayload,
 } from "../../telemetry/outbox.ts";
+import { createDirectorySymbolicLinkForTest } from "./__tests__/helpers.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveManagedSkillCanonicalDirectoryPath,
@@ -79,6 +80,33 @@ describe("skills locate command", () => {
             expect(result.exitCode).toBe(0);
             expect(result.stdout).toBe(`${skillDirectoryPath}\n`);
             expect(result.stderr).toBe("");
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("does not count links to the shared copy as further matches", async () => {
+        const sandbox = await createCliSandbox();
+        const [universalPath, claudePath] = (["universal", "claude"] as const)
+            .map(agentName => resolveManagedSkillDirectoryPath(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                "linked-skill",
+            )) as [string, string];
+
+        try {
+            await writeSkillFile(universalPath);
+            await mkdir(dirname(claudePath), { recursive: true });
+            await createDirectorySymbolicLinkForTest(universalPath, claudePath);
+
+            const result = await sandbox.run(["skills", "locate", "linked-skill"]);
+            const agentResult = await sandbox.run(
+                ["skills", "locate", "linked-skill", "--agent", "claude"],
+            );
+
+            expect(result.exitCode).toBe(0);
+            expect(result.stdout).toBe(`${universalPath}\n`);
+            expect(agentResult.stdout).toBe(`${claudePath}\n`);
         }
         finally {
             await sandbox.cleanup();

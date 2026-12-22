@@ -655,33 +655,26 @@ describe("skills commands", () => {
         }
     });
 
-    test("installs bundled skills into both Universal and Claude Code when both homes exist", async () => {
+    test("installs one bundled copy into Universal and links every other agent to it", async () => {
         const sandbox = await createCliSandbox();
-        const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");
-        const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
-        const universalOoSkillDirectoryPath = join(universalHomeDirectory, "skills", "oo");
-        const claudeOoSkillDirectoryPath = join(claudeHomeDirectory, "skills", "oo");
+        const universalSkillDirectoryPath = resolveManagedSkillDirectoryPath(
+            resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal"),
+            "oo",
+        );
+        const claudeSkillDirectoryPath = resolveManagedSkillDirectoryPath(
+            resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"),
+            "oo",
+        );
         const storePaths = resolveStorePaths({
             appName: APP_NAME,
             env: sandbox.env,
             platform: process.platform,
         });
-        const universalCanonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "universal",
-        );
-        const claudeCanonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "claude",
-        );
 
         try {
-            await Promise.all([
-                mkdir(universalHomeDirectory, { recursive: true }),
-                mkdir(claudeHomeDirectory, { recursive: true }),
-            ]);
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"), {
+                recursive: true,
+            });
 
             const result = await sandbox.run(["skills", "install", "oo"], {
                 version: "9.9.9",
@@ -692,27 +685,18 @@ describe("skills commands", () => {
                 "Installed skill oo to 2 agents: Universal, Claude Code.\n",
             );
             await expectCopiedSkillDirectory(
-                universalOoSkillDirectoryPath,
-                universalCanonicalSkillDirectoryPath,
+                universalSkillDirectoryPath,
+                resolveBundledSkillCanonicalDirectoryPath(storePaths.settingsFilePath, "oo"),
             );
-            await expectCopiedSkillDirectory(
-                claudeOoSkillDirectoryPath,
-                claudeCanonicalSkillDirectoryPath,
+            await expectLinkedSkillDirectory(
+                claudeSkillDirectoryPath,
+                universalSkillDirectoryPath,
             );
 
             for (const file of getBundledSkillFiles("oo", "universal")) {
                 expect(
                     await readFile(
-                        join(universalOoSkillDirectoryPath, file.relativePath),
-                        "utf8",
-                    ),
-                ).toBe(await readBundledSkillFileContent(file));
-            }
-
-            for (const file of getBundledSkillFiles("oo", "claude")) {
-                expect(
-                    await readFile(
-                        join(claudeOoSkillDirectoryPath, file.relativePath),
+                        join(claudeSkillDirectoryPath, file.relativePath),
                         "utf8",
                     ),
                 ).toBe(await readBundledSkillFileContent(file));
@@ -723,532 +707,58 @@ describe("skills commands", () => {
         }
     });
 
-    test("installs bundled skills into Claude Code when only Claude Code is installed", async () => {
-        const sandbox = await createCliSandbox();
-        const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
-        const skillDirectoryPath = join(claudeHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
-        });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "claude",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
+    for (const [agentName, agentLabel] of [
+        ["claude", "Claude Code"],
+        ["hermes", "Hermes"],
+        ["openclaw", "OpenClaw"],
+        ["qoderwork", "QoderWork"],
+        ["codebuddy", "CodeBuddy"],
+        ["deepseek-tui", "DeepSeek TUI"],
+        ["workbuddy", "WorkBuddy"],
+        ["trae", "Trae"],
+        ["trae-cn", "Trae CN"],
+    ] as const) {
+        test(`links bundled skills into ${agentLabel}`, async () => {
+            const sandbox = await createCliSandbox();
+            const homeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName);
+            const skillDirectoryPath = join(homeDirectory, "skills", "oo");
 
-        try {
-            await mkdir(claudeHomeDirectory, { recursive: true });
+            try {
+                // The agent exists but has no skills directory yet.
+                await mkdir(homeDirectory, { recursive: true });
 
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
+                const result = await sandbox.run(["skills", "install", "oo"], {
+                    version: "9.9.9",
+                });
 
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so Claude Code is
-            // installed alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, Claude Code.\n",
-            );
-            await expectCopiedSkillDirectory(
-                skillDirectoryPath,
-                canonicalSkillDirectoryPath,
-            );
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
+                expect(result.exitCode).toBe(0);
+                // The universal host is always provisioned, and holds the copy
+                // the agent links to.
+                expect(result.stdout).toBe(
+                    `Installed skill oo to 2 agents: Universal, ${agentLabel}.\n`,
+                );
+                await expectLinkedSkillDirectory(
+                    skillDirectoryPath,
+                    resolveManagedSkillDirectoryPath(
+                        resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal"),
+                        "oo",
+                    ),
+                );
+                expect(await readFile(
+                    resolveBundledSkillMetadataFilePath(skillDirectoryPath),
                     "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
-
-    test("installs bundled skills into Hermes using the Claude skill template", async () => {
-        const sandbox = await createCliSandbox();
-        const hermesHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "hermes");
-        const skillDirectoryPath = join(hermesHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
-        });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "hermes",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
-        const skillFilePath = join(skillDirectoryPath, "SKILL.md");
-        const hermesSkillFile = getBundledSkillFiles("oo", "hermes")
-            .find(file => file.relativePath === "SKILL.md");
-
-        try {
-            if (hermesSkillFile === undefined) {
-                throw new Error("Missing Hermes oo SKILL.md fixture");
+                )).toBe(
+                    renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
+                );
+                expect(await readFile(join(skillDirectoryPath, "SKILL.md"), "utf8")).toBe(
+                    await readBundledSkillSourceContent("oo", "SKILL.md"),
+                );
             }
-
-            await mkdir(hermesHomeDirectory, { recursive: true });
-
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
-
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so Hermes is installed
-            // alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, Hermes.\n",
-            );
-            expect(await realpath(skillDirectoryPath)).not.toBe(
-                await realpath(canonicalSkillDirectoryPath),
-            );
-            expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeFalse();
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            const installedSkillMarkdown = await readFile(skillFilePath, "utf8");
-
-            expect(installedSkillMarkdown).toBe(
-                await readBundledSkillFileContent(hermesSkillFile),
-            );
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
-                    "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
-
-    test("installs bundled skills into OpenClaw when only OpenClaw is installed", async () => {
-        const sandbox = await createCliSandbox();
-        const openClawHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "openclaw");
-        const skillDirectoryPath = join(openClawHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
-        });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "openclaw",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
-
-        try {
-            await mkdir(openClawHomeDirectory, { recursive: true });
-
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
-
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so OpenClaw is installed
-            // alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, OpenClaw.\n",
-            );
-            expect(await realpath(skillDirectoryPath)).not.toBe(
-                await realpath(canonicalSkillDirectoryPath),
-            );
-            expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeFalse();
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
-                    "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
-
-    test("installs bundled skills into QoderWork without Claude allowed tools", async () => {
-        const sandbox = await createCliSandbox();
-        const qoderWorkHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "qoderwork");
-        const qoderWorkSkillsDirectoryPath = join(qoderWorkHomeDirectory, "skills");
-        const skillDirectoryPath = join(qoderWorkHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
-        });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "qoderwork",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
-        const skillFilePath = join(skillDirectoryPath, "SKILL.md");
-        const qoderWorkSkillFile = getBundledSkillFiles("oo", "qoderwork")
-            .find(file => file.relativePath === "SKILL.md");
-
-        try {
-            if (qoderWorkSkillFile === undefined) {
-                throw new Error("Missing QoderWork oo SKILL.md fixture");
+            finally {
+                await sandbox.cleanup();
             }
-
-            await mkdir(qoderWorkHomeDirectory, { recursive: true });
-            await expect(stat(qoderWorkSkillsDirectoryPath)).rejects.toMatchObject({
-                code: "ENOENT",
-            });
-
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
-
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so QoderWork is
-            // installed alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, QoderWork.\n",
-            );
-            expect((await stat(qoderWorkSkillsDirectoryPath)).isDirectory()).toBeTrue();
-            await expectCopiedSkillDirectory(
-                skillDirectoryPath,
-                canonicalSkillDirectoryPath,
-            );
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            const installedSkillMarkdown = await readFile(skillFilePath, "utf8");
-
-            expect(installedSkillMarkdown).toBe(
-                await readBundledSkillFileContent(qoderWorkSkillFile),
-            );
-            expect(installedSkillMarkdown).not.toContain("allowed-tools");
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
-                    "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
-
-    test("installs bundled skills into CodeBuddy", async () => {
-        const sandbox = await createCliSandbox();
-        const codeBuddyHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "codebuddy");
-        const skillDirectoryPath = join(codeBuddyHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
         });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "codebuddy",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
-        const skillFilePath = join(skillDirectoryPath, "SKILL.md");
-        const codeBuddySkillFile = getBundledSkillFiles("oo", "codebuddy")
-            .find(file => file.relativePath === "SKILL.md");
-
-        try {
-            if (codeBuddySkillFile === undefined) {
-                throw new Error("Missing CodeBuddy oo SKILL.md fixture");
-            }
-
-            await mkdir(codeBuddyHomeDirectory, { recursive: true });
-
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
-
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so CodeBuddy is
-            // installed alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, CodeBuddy.\n",
-            );
-            expect(await realpath(skillDirectoryPath)).not.toBe(
-                await realpath(canonicalSkillDirectoryPath),
-            );
-            expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeFalse();
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            expect(await readFile(skillFilePath, "utf8")).toBe(
-                await readBundledSkillFileContent(codeBuddySkillFile),
-            );
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
-                    "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
-
-    test("installs bundled skills into DeepSeek TUI using the CodeBuddy skill template", async () => {
-        const sandbox = await createCliSandbox();
-        const deepSeekTuiHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "deepseek-tui");
-        const deepSeekTuiSkillsDirectoryPath = join(deepSeekTuiHomeDirectory, "skills");
-        const skillDirectoryPath = join(deepSeekTuiHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
-        });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "deepseek-tui",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
-        const skillFilePath = join(skillDirectoryPath, "SKILL.md");
-        const deepSeekTuiSkillFile = getBundledSkillFiles("oo", "deepseek-tui")
-            .find(file => file.relativePath === "SKILL.md");
-
-        try {
-            if (deepSeekTuiSkillFile === undefined) {
-                throw new Error("Missing DeepSeek TUI oo SKILL.md fixture");
-            }
-
-            await mkdir(deepSeekTuiHomeDirectory, { recursive: true });
-            await expect(stat(deepSeekTuiSkillsDirectoryPath)).rejects.toMatchObject({
-                code: "ENOENT",
-            });
-
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
-
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so DeepSeek TUI is
-            // installed alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, DeepSeek TUI.\n",
-            );
-            expect((await stat(deepSeekTuiSkillsDirectoryPath)).isDirectory()).toBeTrue();
-            expect(await realpath(skillDirectoryPath)).not.toBe(
-                await realpath(canonicalSkillDirectoryPath),
-            );
-            expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeFalse();
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            expect(await readFile(skillFilePath, "utf8")).toBe(
-                await readBundledSkillFileContent(deepSeekTuiSkillFile),
-            );
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
-                    "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
-
-    test("installs bundled skills into WorkBuddy", async () => {
-        const sandbox = await createCliSandbox();
-        const workBuddyHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "workbuddy");
-        const skillDirectoryPath = join(workBuddyHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
-        });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "workbuddy",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
-        const skillFilePath = join(skillDirectoryPath, "SKILL.md");
-        const workBuddySkillFile = getBundledSkillFiles("oo", "workbuddy")
-            .find(file => file.relativePath === "SKILL.md");
-
-        try {
-            if (workBuddySkillFile === undefined) {
-                throw new Error("Missing WorkBuddy oo SKILL.md fixture");
-            }
-
-            await mkdir(workBuddyHomeDirectory, { recursive: true });
-
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
-
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so WorkBuddy is
-            // installed alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, WorkBuddy.\n",
-            );
-            expect(await realpath(skillDirectoryPath)).not.toBe(
-                await realpath(canonicalSkillDirectoryPath),
-            );
-            expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeFalse();
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            expect(await readFile(skillFilePath, "utf8")).toBe(
-                await readBundledSkillFileContent(workBuddySkillFile),
-            );
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
-                    "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
-
-    test("installs bundled skills into Trae using the CodeBuddy skill template", async () => {
-        const sandbox = await createCliSandbox();
-        const traeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "trae");
-        const traeSkillsDirectoryPath = join(traeHomeDirectory, "skills");
-        const skillDirectoryPath = join(traeHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
-        });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "trae",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
-        const skillFilePath = join(skillDirectoryPath, "SKILL.md");
-        const traeSkillFile = getBundledSkillFiles("oo", "trae")
-            .find(file => file.relativePath === "SKILL.md");
-
-        try {
-            if (traeSkillFile === undefined) {
-                throw new Error("Missing Trae oo SKILL.md fixture");
-            }
-
-            await mkdir(traeHomeDirectory, { recursive: true });
-            await expect(stat(traeSkillsDirectoryPath)).rejects.toMatchObject({
-                code: "ENOENT",
-            });
-
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
-
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so Trae is installed
-            // alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, Trae.\n",
-            );
-            expect((await stat(traeSkillsDirectoryPath)).isDirectory()).toBeTrue();
-            expect(await realpath(skillDirectoryPath)).not.toBe(
-                await realpath(canonicalSkillDirectoryPath),
-            );
-            expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeFalse();
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            expect(await readFile(skillFilePath, "utf8")).toBe(
-                await readBundledSkillFileContent(traeSkillFile),
-            );
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
-                    "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
-
-    test("installs bundled skills into Trae CN using the CodeBuddy skill template", async () => {
-        const sandbox = await createCliSandbox();
-        const traeCnHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "trae-cn");
-        const traeCnSkillsDirectoryPath = join(traeCnHomeDirectory, "skills");
-        const skillDirectoryPath = join(traeCnHomeDirectory, "skills", "oo");
-        const storePaths = resolveStorePaths({
-            appName: APP_NAME,
-            env: sandbox.env,
-            platform: process.platform,
-        });
-        const canonicalSkillDirectoryPath = resolveBundledSkillCanonicalDirectoryPath(
-            storePaths.settingsFilePath,
-            "oo",
-            "trae-cn",
-        );
-        const metadataFilePath = resolveBundledSkillMetadataFilePath(skillDirectoryPath);
-        const skillFilePath = join(skillDirectoryPath, "SKILL.md");
-        const traeCnSkillFile = getBundledSkillFiles("oo", "trae-cn")
-            .find(file => file.relativePath === "SKILL.md");
-
-        try {
-            if (traeCnSkillFile === undefined) {
-                throw new Error("Missing Trae CN oo SKILL.md fixture");
-            }
-
-            await mkdir(traeCnHomeDirectory, { recursive: true });
-            await expect(stat(traeCnSkillsDirectoryPath)).rejects.toMatchObject({
-                code: "ENOENT",
-            });
-
-            const result = await sandbox.run(["skills", "install", "oo"], {
-                version: "9.9.9",
-            });
-
-            expect(result.exitCode).toBe(0);
-            // The universal host is always provisioned, so Trae CN is installed
-            // alongside it.
-            expect(result.stdout).toBe(
-                "Installed skill oo to 2 agents: Universal, Trae CN.\n",
-            );
-            expect((await stat(traeCnSkillsDirectoryPath)).isDirectory()).toBeTrue();
-            expect(await realpath(skillDirectoryPath)).not.toBe(
-                await realpath(canonicalSkillDirectoryPath),
-            );
-            expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeFalse();
-            expect(await readFile(metadataFilePath, "utf8")).toBe(
-                renderSkillMetadataJson(createBundledSkillMetadata("9.9.9")),
-            );
-            expect(await readFile(skillFilePath, "utf8")).toBe(
-                await readBundledSkillFileContent(traeCnSkillFile),
-            );
-            expect(
-                await readFile(
-                    join(skillDirectoryPath, "agents", "openai.yaml"),
-                    "utf8",
-                ),
-            ).toContain("allow_implicit_invocation: true");
-        }
-        finally {
-            await sandbox.cleanup();
-        }
-    });
+    }
 
     test("refuses to overwrite an existing non-OOMOL skill with the same name", async () => {
         const sandbox = await createCliSandbox();
@@ -3380,34 +2890,28 @@ describe("skills commands", () => {
             expect(result.stdout).toBe(
                 "Skill: chatgpt\nInstalled skill chatgpt to 10 agents: Universal, Claude Code, Hermes, CodeBuddy, WorkBuddy, Trae, Trae CN, OpenClaw, QoderWork, DeepSeek TUI.\n",
             );
-            const canonicalSkillRealPath = await realpath(canonicalSkillDirectoryPath);
-
-            for (const copiedSkillDirectoryPath of [
+            await expectCopiedSkillDirectory(
                 universalSkillDirectoryPath,
-                claudeSkillDirectoryPath,
-                qoderWorkSkillDirectoryPath,
-                deepSeekTuiSkillDirectoryPath,
-            ]) {
-                expect(await realpath(copiedSkillDirectoryPath)).not.toBe(
-                    canonicalSkillRealPath,
-                );
-                expect((await lstat(copiedSkillDirectoryPath)).isSymbolicLink())
-                    .toBeFalse();
-            }
+                canonicalSkillDirectoryPath,
+            );
 
-            for (const copiedSkillDirectoryPath of [
+            for (const linkedSkillDirectoryPath of [
+                claudeSkillDirectoryPath,
                 hermesSkillDirectoryPath,
                 codeBuddySkillDirectoryPath,
                 workBuddySkillDirectoryPath,
                 traeSkillDirectoryPath,
                 traeCnSkillDirectoryPath,
                 openClawSkillDirectoryPath,
+                qoderWorkSkillDirectoryPath,
+                deepSeekTuiSkillDirectoryPath,
             ]) {
-                expect(await realpath(copiedSkillDirectoryPath)).not.toBe(
-                    canonicalSkillRealPath,
+                await expectLinkedSkillDirectory(
+                    linkedSkillDirectoryPath,
+                    universalSkillDirectoryPath,
                 );
-                expect((await lstat(copiedSkillDirectoryPath)).isSymbolicLink()).toBeFalse();
             }
+
             for (const skillDirectoryPath of [
                 universalSkillDirectoryPath,
                 claudeSkillDirectoryPath,
@@ -3498,9 +3002,9 @@ describe("skills commands", () => {
             expect(result.stdout).toBe(
                 "Skill: chatgpt\nInstalled skill chatgpt to 2 agents: Universal, Claude Code.\n",
             );
-            await expectCopiedSkillDirectory(
+            await expectLinkedSkillDirectory(
                 skillDirectoryPath,
-                canonicalSkillDirectoryPath,
+                universalSkillDirectoryPath,
             );
             await expectCopiedSkillDirectory(
                 universalSkillDirectoryPath,
@@ -3901,6 +3405,17 @@ async function expectCopiedSkillDirectory(
         await realpath(canonicalSkillDirectoryPath),
     );
     expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeFalse();
+}
+
+async function expectLinkedSkillDirectory(
+    skillDirectoryPath: string,
+    sharedSkillDirectoryPath: string,
+): Promise<void> {
+    expect((await lstat(skillDirectoryPath)).isSymbolicLink()).toBeTrue();
+    expect(await realpath(skillDirectoryPath)).toBe(
+        await realpath(sharedSkillDirectoryPath),
+    );
+    expect((await lstat(sharedSkillDirectoryPath)).isSymbolicLink()).toBeFalse();
 }
 
 function createLocalSkillMarkdown(

@@ -3,9 +3,10 @@ import type { SkillMetadata } from "../commands/skills/skill-metadata.ts";
 
 import type { InstallationMethod } from "./installation.ts";
 import type { SelfUpdatePaths } from "./paths.ts";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveStorePaths } from "../../adapters/store/store-path.ts";
+import { removePath } from "../commands/skills/bundled-skill-filesystem.ts";
 import {
     canonicalBundledSkillsDirectoryName,
     managedSkillsDirectoryName,
@@ -246,9 +247,18 @@ async function addSkillItems(args: {
     }
 
     const hosts = await resolveAvailableManagedSkillHosts(args.options.env);
-    const hostSkills = await listManagedSkillInstallationsForHosts(hosts);
+    // Links go before the shared copy they point to, so a removal that fails
+    // half way does not leave a dangling link in an agent's skills directory.
+    const [linkedHostSkills, otherHostSkills] = await Promise.all([
+        listManagedSkillInstallationsForHosts(
+            hosts.filter(host => host.sharedSkillsDirectoryPath !== undefined),
+        ),
+        listManagedSkillInstallationsForHosts(
+            hosts.filter(host => host.sharedSkillsDirectoryPath === undefined),
+        ),
+    ]);
 
-    for (const skill of hostSkills) {
+    for (const skill of [...linkedHostSkills, ...otherHostSkills]) {
         classifySkillForRemoval({
             category: skill.metadata?.kind === "registry"
                 ? "registry-skill"
@@ -520,9 +530,10 @@ async function removePathTrackingFailures(
     logger: Logger,
 ): Promise<void> {
     try {
-        // `force: true` already tolerates a missing path, so any throw here is
-        // a real failure (permission denied, busy, read-only fs, ...).
-        await rm(path, { force: true, recursive: true });
+        // `removePath` tolerates a missing path and removes a linked skill
+        // directory without following it, so any throw here is a real failure
+        // (permission denied, busy, read-only fs, ...).
+        await removePath(path);
     }
     catch (error) {
         failedPaths.push(path);

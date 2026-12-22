@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 
 import { join } from "node:path";
 
@@ -521,11 +521,18 @@ describe("skills info CLI", () => {
             universalHomeDirectory,
             "oo",
         );
+        const claudeOoSkillDirectory = resolveManagedSkillDirectoryPath(
+            claudeHomeDirectory,
+            "oo",
+        );
 
         try {
             await mkdir(claudeHomeDirectory, { recursive: true });
             await sandbox.run(["skills", "install", "oo"], { version: "9.9.9" });
-            await mkdir(universalOoSkillDirectory, { recursive: true });
+            // A linked host would share the broken metadata, so give claude a
+            // copy of its own.
+            await rm(claudeOoSkillDirectory, { force: true, recursive: true });
+            await cp(universalOoSkillDirectory, claudeOoSkillDirectory, { recursive: true });
             await writeFile(
                 resolveManagedSkillMetadataFilePath(universalOoSkillDirectory),
                 "not valid json{{",
@@ -606,7 +613,6 @@ describe("skills info CLI", () => {
             const canonicalDirectory = resolveBundledSkillCanonicalDirectoryPath(
                 storePaths.settingsFilePath,
                 "oo",
-                "universal",
             );
 
             await rm(canonicalDirectory, { recursive: true, force: true });
