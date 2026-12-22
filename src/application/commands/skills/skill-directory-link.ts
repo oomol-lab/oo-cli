@@ -41,10 +41,14 @@ export async function linkSkillDirectory(
             return false;
         }
 
-        await removePath(linkPath);
-        await rename(temporaryLinkPath, linkPath);
+        // The target is relative to the resolved parent, so the link has to go
+        // there even when `linkPath` leads somewhere else by now.
+        const realLinkPath = join(realLinkParentPath, basename(linkPath));
 
-        return true;
+        await removePath(realLinkPath);
+        await rename(temporaryLinkPath, realLinkPath);
+
+        return await resolvesToSamePath(linkPath, sharedSkillDirectoryPath);
     }
     catch {
         if (temporaryLinkPath !== undefined) {
@@ -86,9 +90,14 @@ export async function linkMissingSkillDirectory(
         await removePath(temporaryLinkPath);
     }
 
-    await createDirectoryLink(sharedSkillDirectoryPath, realLinkParentPath, linkPath);
+    // Written to the resolved parent for the same reason as above.
+    await createDirectoryLink(
+        sharedSkillDirectoryPath,
+        realLinkParentPath,
+        join(realLinkParentPath, basename(linkPath)),
+    );
 
-    return true;
+    return await resolvesToSamePath(linkPath, sharedSkillDirectoryPath);
 }
 
 function resolveTemporaryLinkPath(realLinkParentPath: string): string {

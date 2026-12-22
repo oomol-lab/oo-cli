@@ -1,3 +1,4 @@
+import { renameSync } from "node:fs";
 import {
     lstat,
     mkdir,
@@ -5,9 +6,11 @@ import {
     readFile,
     readlink,
     realpath,
+    symlink,
     writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import process from "node:process";
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import {
@@ -16,7 +19,7 @@ import {
 } from "../../../../__tests__/helpers.ts";
 import { createDirectorySymbolicLinkForTest } from "./__tests__/helpers.ts";
 import { resolveManagedSkillMetadataFilePath } from "./managed-skill-paths.ts";
-import { linkMissingSkillDirectory } from "./skill-directory-link.ts";
+import { linkMissingSkillDirectory, linkSkillDirectory } from "./skill-directory-link.ts";
 import { createLocalSkillMetadata, renderSkillMetadataJson } from "./skill-metadata.ts";
 
 const cleanup = useTemporaryDirectoryCleanup();
@@ -86,6 +89,46 @@ describe("linkMissingSkillDirectory", () => {
         await expectLinkRefused();
         expect(await readlink(linkPath)).toBe(target);
     });
+});
+
+describe("a parent directory that changes while a link is created", () => {
+    for (const createLink of [linkMissingSkillDirectory, linkSkillDirectory]) {
+        // Junctions have absolute targets, so only POSIX links can end up wrong.
+        test.skipIf(process.platform === "win32")(`${createLink.name} never leaves a dangling link`, async () => {
+            const rootDirectoryPath = dirname(dirname(dirname(sharedSkillDirectoryPath)));
+
+            // Each attempt changes the parent at a later point of the operation.
+            for (let delay = 0; delay < 40; delay += 1) {
+                const attemptPath = join(rootDirectoryPath, `attempt-${delay}`);
+                const parentPath = join(attemptPath, "skills");
+                const parentTargets = [
+                    join(attemptPath, "first"),
+                    join(attemptPath, "deeper", "second"),
+                ] as const;
+
+                for (const parentTarget of parentTargets) {
+                    await mkdir(parentTarget, { recursive: true });
+                }
+                await symlink(parentTargets[0], parentPath);
+                await symlink(parentTargets[1], `${parentPath}-next`);
+
+                const linked = createLink(sharedSkillDirectoryPath, join(parentPath, "demo"));
+
+                for (let turn = 0; turn < delay; turn += 1) {
+                    await new Promise(resolve => setImmediate(resolve));
+                }
+                renameSync(`${parentPath}-next`, parentPath);
+                await linked;
+
+                for (const parentTarget of parentTargets) {
+                    for (const name of await readdir(parentTarget)) {
+                        expect(await realpath(join(parentTarget, name)))
+                            .toBe(await realpath(sharedSkillDirectoryPath));
+                    }
+                }
+            }
+        });
+    }
 });
 
 async function expectLinkRefused(): Promise<void> {
