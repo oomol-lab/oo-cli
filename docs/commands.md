@@ -1572,7 +1572,8 @@ missing), and for every other supported host directory that already exists.
   `~/.agents/skills/<skill-id>`, and each other host receives a symbolic link to
   that copy (a junction on Windows). All agents therefore read the same skill
   files. A host receives a real copy instead when its home is set through
-  `HERMES_HOME` or `OPENCLAW_HOME`, when `~/.agents/skills` is unusable, when
+  `HERMES_HOME` or `OPENCLAW_HOME` (also when another agent uses that same
+  directory), when `~/.agents/skills` is unusable, when
   the same path there holds something other than the same version of the same
   oo-managed skill, or when the file system refuses the link.
 - Restoring links: at startup, a host copy that matches the shared copy exactly
@@ -2676,7 +2677,9 @@ Remove oo-managed skills from supported local skill directories.
 - Options: `--json` / `--format json` emits a structured payload (see "JSON
   output for mutation commands" above).
 - `skills[].status` (uninstall JSON): `removed | failed`. `targets[].status`:
-  `removed | absent | unmanaged | failed`.
+  `removed | absent | unmanaged | skipped | failed`. `skipped` marks a copy that
+  was left in place: either the local skill name was ambiguous, or another agent
+  still links to that copy because its link could not be removed.
 - `error.code` enum (uninstall JSON): `no_supported_hosts` / `invalid_path` /
   `not_installed` / `not_managed` / `ambiguous_local_skill` / `remove_failed`
   / `unknown`.
@@ -2722,8 +2725,8 @@ copy from the trusted local source.
 - Shared copy: an agent other than `universal` links to the
   `~/.agents/skills/<skill>` copy, so repairing it also rewrites that copy, and
   every other agent linked to it sees the repaired content. When that path holds
-  a skill that is not the same kind of oo-managed skill, it is left alone and the
-  agent receives a real copy, unless `universal` is itself a target.
+  a different skill, including a same-name skill from another package, it is left
+  alone and the agent receives a real copy, unless `universal` is itself a target.
 - Overwrite semantics: the target host directory is rewritten regardless of
   whether it is currently managed, manually modified, has corrupt metadata, or
   is an unmanaged same-name directory. `repair` carries `--force`-style

@@ -1301,9 +1301,9 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 一份副本，其余链接：每个内置和 registry skill 只在
   `~/.agents/skills/<skill-id>` 存放一份，其他 Agent 得到指向该副本的软链接
   (Windows 上为 junction)，因此所有 Agent 读取的是同一份 skill 文件。以下
-  情况改为真实副本：Agent home 由 `HERMES_HOME` 或 `OPENCLAW_HOME` 指定、
-  `~/.agents/skills` 不可用、其中同名路径存放的不是同一版本的
-  同一个 oo-managed skill，或文件系统拒绝创建链接。
+  情况改为真实副本：Agent home 由 `HERMES_HOME` 或 `OPENCLAW_HOME` 指定(其他
+  Agent 使用同一目录时也一样)、`~/.agents/skills` 不可用、其中同名路径存放的
+  不是同一版本的同一个 oo-managed skill，或文件系统拒绝创建链接。
 - 恢复链接：启动时，如果某个 Agent 的副本与共享副本内容完全一致(例如旧版 `oo`
   为每个 Agent 各写了一份)，会被替换为链接。本地修改过的副本会保留，直到该
   skill 下一次被安装、更新、修复或刷新。
@@ -2219,7 +2219,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
 - 选项：`--json` / `--format json` 输出结构化 payload（见上方"mutation 命令的
   JSON 输出"）。
 - `skills[].status`（uninstall JSON）：`removed | failed`。`targets[].status`：
-  `removed | absent | unmanaged | failed`。
+  `removed | absent | unmanaged | skipped | failed`。`skipped` 表示该副本被保留：
+  本地 skill 名称有歧义，或者指向该副本的某个链接未能删除。
 - `error.code` 枚举（uninstall JSON）：`no_supported_hosts` / `invalid_path`
   / `not_installed` / `not_managed` / `ambiguous_local_skill` /
   `remove_failed` / `unknown`。
@@ -2259,8 +2260,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
     `source_not_found`，命令不会从某个 host 的已安装目录反推 source。
 - 共享副本：除 `universal` 外的 Agent 都链接到 `~/.agents/skills/<skill>`，因此
   修复它们会同时重写该副本，其他链接到它的 Agent 也会看到修复后的内容。如果该
-  路径存放的不是同类 oo-managed skill，则保持不动，改为给目标 Agent 一份真实
-  副本；`universal` 本身也是目标时除外。
+  路径存放的不是同一个 oo-managed skill(包括来自其他 package 的同名 skill)，则
+  保持不动，改为给目标 Agent 一份真实副本；`universal` 本身也是目标时除外。
 - 覆盖语义：无论目标 host 目录当前是 managed、被本地修改、metadata 损坏、还是
   同名 unmanaged 目录，都会被重写。`repair` 自带 `--force` 语义，但作用域仅限
   解析出的 `(source, target agent, skill)` 精确组合。

@@ -186,6 +186,97 @@ describe("skills repair CLI", () => {
         }
     });
 
+    test("repair restores the shared copy when a relocated home is repaired along with claude", async () => {
+        const sandbox = await createCliSandbox();
+        const hermesHomeDirectory = join(sandbox.cwd, "hermes-volume");
+        const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+        const claudeSkillDirectory = resolveManagedSkillDirectoryPath(claudeHomeDirectory, "oo");
+        const universalSkillFile = join(
+            resolveManagedSkillDirectoryPath(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal"),
+                "oo",
+            ),
+            "SKILL.md",
+        );
+
+        sandbox.env.HERMES_HOME = hermesHomeDirectory;
+
+        try {
+            await mkdir(claudeHomeDirectory, { recursive: true });
+            await mkdir(hermesHomeDirectory, { recursive: true });
+            await sandbox.run(["skills", "install", "oo"], { version: TEST_CLI_VERSION });
+            await writeFile(universalSkillFile, "tampered\n");
+
+            const result = await sandbox.run(
+                ["skills", "repair", "--skill", "oo", "--agent", "claude", "--agent", "hermes"],
+                { version: TEST_CLI_VERSION },
+            );
+
+            expect(result.exitCode).toBe(0);
+            expect((await lstat(claudeSkillDirectory)).isSymbolicLink()).toBeTrue();
+            expect(await readFile(join(claudeSkillDirectory, "SKILL.md"), "utf8"))
+                .not
+                .toContain("tampered");
+            expect((await lstat(resolveManagedSkillDirectoryPath(hermesHomeDirectory, "oo")))
+                .isSymbolicLink()).toBeFalse();
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("repair --agent claude leaves a universal skill from another package alone", async () => {
+        const sandbox = await createCliSandbox();
+        const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+        const claudeSkillDirectory = resolveManagedSkillDirectoryPath(claudeHomeDirectory, "demo");
+        const universalSkillDirectory = resolveManagedSkillDirectoryPath(
+            resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal"),
+            "demo",
+        );
+        const canonicalSkillDirectory = resolveManagedSkillCanonicalDirectoryPath(
+            resolveStorePaths({
+                appName: APP_NAME,
+                env: sandbox.env,
+                platform: process.platform,
+            }).settingsFilePath,
+            "demo",
+        );
+
+        try {
+            await mkdir(claudeHomeDirectory, { recursive: true });
+
+            for (const [directory, packageName] of [
+                [canonicalSkillDirectory, "@alice/demo"],
+                [universalSkillDirectory, "@bob/demo"],
+            ] as const) {
+                await mkdir(directory, { recursive: true });
+                await writeFile(join(directory, "SKILL.md"), `${packageName}\n`);
+                await writeFile(
+                    resolveManagedSkillMetadataFilePath(directory),
+                    renderSkillMetadataJson(createRegistrySkillMetadata({
+                        packageName,
+                        version: "1.0.0",
+                    })),
+                );
+            }
+
+            const result = await sandbox.run(
+                ["skills", "repair", "--skill", "demo", "--agent", "claude"],
+                { version: TEST_CLI_VERSION },
+            );
+
+            expect(result.exitCode).toBe(0);
+            expect(await readFile(join(universalSkillDirectory, "SKILL.md"), "utf8"))
+                .toBe("@bob/demo\n");
+            expect((await lstat(claudeSkillDirectory)).isSymbolicLink()).toBeFalse();
+            expect(await readFile(join(claudeSkillDirectory, "SKILL.md"), "utf8"))
+                .toBe("@alice/demo\n");
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
     test("repair --agent claude leaves an unmanaged universal skill alone", async () => {
         const sandbox = await createCliSandbox();
         const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");

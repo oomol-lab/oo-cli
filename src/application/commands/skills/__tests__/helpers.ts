@@ -62,6 +62,11 @@ export async function readBundledSkillSourceContent(
     return await readBundledSkillFileContent(file);
 }
 
+// Removing an entry fails when its parent directory is read-only, except on
+// Windows, where the mode is ignored, and for root, who may write anywhere.
+export const readOnlyDirectoriesAreEnforced = process.platform !== "win32"
+    && process.getuid?.() !== 0;
+
 // Links an existing directory without touching its contents. Windows CI does
 // not grant directory symlink privileges; junctions resolve through realpath()
 // the same way.

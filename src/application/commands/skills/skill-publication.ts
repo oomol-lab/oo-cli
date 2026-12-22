@@ -105,29 +105,35 @@ export async function linkLocalSkill(options: {
 }): Promise<BundledSkillAgentName[]> {
     const { context, skillDirectoryPath } = options;
     const linkedAgentNames: BundledSkillAgentName[] = [];
+    // The skill itself is in place; an agent directory that cannot be read or
+    // written is no reason to fail its creation or to skip the other agents.
+    const reportHostError = (agentName: BundledSkillAgentName, error: unknown): void => {
+        context.logger.warn(
+            { agentName, err: error, skillDirectoryPath },
+            "Local skill could not be linked into an agent skill directory.",
+        );
+    };
+    const hosts = await resolveAvailableManagedSkillHosts(context.env, {
+        onHostError: reportHostError,
+    });
 
     for (const { agentName, installedSkillDirectoryPath, sharedSkillDirectoryPath }
-        of resolveManagedSkillHostInstallations(
-            await resolveAvailableManagedSkillHosts(context.env),
-            basename(skillDirectoryPath),
-        )) {
+        of resolveManagedSkillHostInstallations(hosts, basename(skillDirectoryPath))) {
         try {
             if (
                 sharedSkillDirectoryPath !== undefined
                 && await resolvesToSamePath(skillDirectoryPath, sharedSkillDirectoryPath)
                 && (await readSkillDirectoryState(installedSkillDirectoryPath)).kind === "missing"
-                && await linkSkillDirectory(sharedSkillDirectoryPath, installedSkillDirectoryPath)
+                && await linkMissingSkillDirectory(
+                    sharedSkillDirectoryPath,
+                    installedSkillDirectoryPath,
+                )
             ) {
                 linkedAgentNames.push(agentName);
             }
         }
         catch (error) {
-            // The skill itself is in place; one unreadable agent directory is no
-            // reason to fail its creation.
-            context.logger.warn(
-                { agentName, err: error, path: installedSkillDirectoryPath },
-                "Local skill could not be linked into an agent skill directory.",
-            );
+            reportHostError(agentName, error);
         }
     }
 
@@ -153,6 +159,45 @@ export function sortLinkedInstallationsFirst<Installation extends SkillInstallat
         ...installations.filter(item => item.sharedSkillDirectoryPath !== undefined),
         ...installations.filter(item => item.sharedSkillDirectoryPath === undefined),
     ];
+}
+
+// Creates a function that removes installations of one uninstall run, given in
+// `sortLinkedInstallationsFirst` order. When a link cannot be removed, the
+// shared copy it points to is kept as well: the function returns `false` for
+// that copy instead of removing it. A removal that fails throws.
+export function createSkillInstallationRemover(): (
+    installation: SkillInstallationTarget,
+) => Promise<boolean> {
+    const keptSharedSkillDirectoryPaths = new Set<string>();
+
+    return async ({ installedSkillDirectoryPath, sharedSkillDirectoryPath }) => {
+        if (sharedSkillDirectoryPath === undefined) {
+            for (const keptPath of keptSharedSkillDirectoryPaths) {
+                if (await resolvesToSamePath(installedSkillDirectoryPath, keptPath)) {
+                    return false;
+                }
+            }
+        }
+
+        try {
+            await removePath(installedSkillDirectoryPath);
+        }
+        catch (error) {
+            if (
+                sharedSkillDirectoryPath !== undefined
+                && await resolvesToSamePath(
+                    installedSkillDirectoryPath,
+                    sharedSkillDirectoryPath,
+                ).catch(() => true)
+            ) {
+                keptSharedSkillDirectoryPaths.add(sharedSkillDirectoryPath);
+            }
+
+            throw error;
+        }
+
+        return true;
+    };
 }
 
 async function holdsSamePublication(
@@ -224,6 +269,31 @@ async function linkSkillDirectory(
 
         return false;
     }
+}
+
+// Creates a link at a path nothing occupies. Unlike `linkSkillDirectory` it
+// never replaces anything, not even an entry that appears at the last moment:
+// creating the link fails then, and the error is thrown.
+async function linkMissingSkillDirectory(
+    sharedSkillDirectoryPath: string,
+    linkPath: string,
+): Promise<boolean> {
+    const linkParentPath = dirname(linkPath);
+
+    await mkdir(linkParentPath, { recursive: true });
+    await createDirectoryLink(
+        sharedSkillDirectoryPath,
+        await realpath(linkParentPath),
+        linkPath,
+    );
+
+    if ((await readSkillDirectoryState(linkPath)).kind === "managed") {
+        return true;
+    }
+
+    await removePath(linkPath);
+
+    return false;
 }
 
 async function createDirectoryLink(

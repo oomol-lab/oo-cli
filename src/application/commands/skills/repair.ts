@@ -5,6 +5,7 @@ import type {
 import type { SkillAutoTriggerPolicy } from "./auto-trigger-policy.ts";
 import type { BundledSkillAgentName, BundledSkillName } from "./embedded-assets.ts";
 import type { ManagedSkillHost, ManagedSkillHostInstallation } from "./managed-skill-hosts.ts";
+import { dirname } from "node:path";
 import { z } from "zod";
 import { CliUserError } from "../../contracts/cli.ts";
 import { bucketTelemetryCount } from "../../telemetry/buckets.ts";
@@ -36,6 +37,7 @@ import {
 import {
     managedMetadataOfKind,
     readSkillDirectoryState,
+    resolvesToSamePath,
 } from "./skill-directory-state.ts";
 import {
     publishSkillInstallation,
@@ -97,6 +99,7 @@ interface RegistryRepairSource {
     kind: "registry";
     skillName: string;
     canonicalDirectoryPath: string;
+    packageName: string;
     version: string | null;
 }
 
@@ -247,6 +250,7 @@ async function resolveRepairSources(
                 kind: "registry",
                 skillName,
                 canonicalDirectoryPath,
+                packageName: canonicalMetadata.packageName,
                 version: canonicalMetadata.version,
             });
             continue;
@@ -381,22 +385,34 @@ async function prepareRepairSource(
         installation => installation.sharedSkillDirectoryPath !== undefined,
     )?.sharedSkillDirectoryPath;
 
-    if (
-        sharedSkillDirectoryPath === undefined
-        || installations.some(installation =>
-            installation.sharedSkillDirectoryPath === undefined)
-    ) {
+    if (sharedSkillDirectoryPath === undefined) {
         return canonicalSkillDirectoryPath;
+    }
+
+    for (const { installedSkillDirectoryPath } of installations) {
+        // Requested itself, so it is about to be republished anyway.
+        if (
+            installedSkillDirectoryPath === sharedSkillDirectoryPath
+            || await resolvesToSamePath(
+                dirname(installedSkillDirectoryPath),
+                dirname(sharedSkillDirectoryPath),
+            )
+        ) {
+            return canonicalSkillDirectoryPath;
+        }
     }
 
     const sharedState = await readSkillDirectoryState(sharedSkillDirectoryPath);
 
-    // Not requested, so only a copy oo owns may be rewritten. When it belongs to
-    // somebody else, the requested agents receive their own copies.
+    // Not requested, so only a copy of this very skill may be rewritten. When it
+    // belongs to somebody else or comes from another package, the requested
+    // agents receive their own copies.
     if (
         sharedState.kind === "missing"
         || sharedState.kind === "empty"
-        || managedMetadataOfKind(sharedState, source.kind) !== undefined
+        || (source.kind === "bundled"
+            ? managedMetadataOfKind(sharedState, "bundled") !== undefined
+            : managedMetadataOfKind(sharedState, "registry")?.packageName === source.packageName)
     ) {
         await publishSkillInstallation({
             canonicalSkillDirectoryPath,

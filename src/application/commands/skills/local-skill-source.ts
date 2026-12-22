@@ -1,7 +1,6 @@
 import type { BundledSkillAgentName } from "./managed-skill-agents.ts";
 
 import { lstat, realpath } from "node:fs/promises";
-import { removePath } from "./bundled-skill-filesystem.ts";
 import {
     availableBundledSkillAgentNames,
     resolveManagedSkillAgentHomeDirectory,
@@ -15,6 +14,7 @@ import {
     managedMetadataOfKind,
     readSkillDirectoryState,
 } from "./skill-directory-state.ts";
+import { createSkillInstallationRemover } from "./skill-publication.ts";
 
 interface LocalSkillLocation {
     agentName: BundledSkillAgentName;
@@ -86,12 +86,41 @@ export async function listLocalSkillSources(
         .sort(compareLocalSkillSources);
 }
 
-// Removes a local skill together with the links to it. The links go first, so
-// that none of them is left dangling.
-export async function removeLocalSkillSource(source: LocalSkillSource): Promise<void> {
-    for (const { path } of [...source.links, source]) {
-        await removePath(path);
+export interface LocalSkillRemoval extends LocalSkillLocation {
+    error?: unknown;
+    /** The skill itself is "kept" while a link to it could not be removed. */
+    status: "failed" | "kept" | "removed";
+}
+
+// Removes a local skill together with the links to it, links first. Reports
+// every location, the skill itself first; a failure does not stop the others.
+export async function removeLocalSkillSource(
+    source: LocalSkillSource,
+): Promise<LocalSkillRemoval[]> {
+    const removeInstallation = createSkillInstallationRemover();
+    const removeLocation = async (
+        { agentName, path }: LocalSkillLocation,
+        sharedSkillDirectoryPath?: string,
+    ): Promise<LocalSkillRemoval> => {
+        try {
+            const removed = await removeInstallation({
+                installedSkillDirectoryPath: path,
+                sharedSkillDirectoryPath,
+            });
+
+            return { agentName, path, status: removed ? "removed" : "kept" };
+        }
+        catch (error) {
+            return { agentName, error, path, status: "failed" };
+        }
+    };
+    const linkRemovals: LocalSkillRemoval[] = [];
+
+    for (const link of source.links) {
+        linkRemovals.push(await removeLocation(link, source.path));
     }
+
+    return [await removeLocation(source), ...linkRemovals];
 }
 
 export async function isLocalSkillDirectory(

@@ -1,4 +1,4 @@
-import { lstat, mkdir, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -6,7 +6,11 @@ import { describe, expect, test } from "bun:test";
 import { createCliSandbox } from "../../../../__tests__/helpers.ts";
 import { resolveStorePaths } from "../../../adapters/store/store-path.ts";
 import { APP_NAME } from "../../config/app-config.ts";
-import { seedBundledHostSkill, seedRegistrySkill } from "./__tests__/helpers.ts";
+import {
+    readOnlyDirectoriesAreEnforced,
+    seedBundledHostSkill,
+    seedRegistrySkill,
+} from "./__tests__/helpers.ts";
 import { resolveBundledSkillCanonicalDirectoryPath } from "./bundled-skill-paths.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
@@ -236,6 +240,70 @@ describe("skills uninstall --json", () => {
             }
         });
     }
+
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("keeps the shared copies when a link to them cannot be removed", async () => {
+        const sandbox = await createCliSandbox();
+        const agentNames = ["universal", "claude", "hermes"] as const;
+        const skillNames = ["oo", "demo", "local-demo"] as const;
+        const claudeSkillsDirectory = join(
+            resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"),
+            "skills",
+        );
+
+        try {
+            await seedRegistrySkill({
+                sandbox,
+                skillName: "demo",
+                packageName: "@alice/demo",
+                version: "1.0.0",
+            });
+
+            for (const agentName of agentNames) {
+                await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName), {
+                    recursive: true,
+                });
+            }
+
+            await sandbox.run(["skills", "install", "oo"], { version: TEST_CLI_VERSION });
+            await initLinkedLocalSkill(sandbox);
+            await chmod(claudeSkillsDirectory, 0o555);
+
+            const result = await sandbox.run(
+                ["skills", "uninstall", ...skillNames, "--json"],
+                { version: TEST_CLI_VERSION },
+            );
+            const payload = JSON.parse(result.stdout) as {
+                skills: Array<{
+                    error?: { code: string };
+                    skillId: string;
+                    status: string;
+                    targets: Array<{ agentId: string; status: string }>;
+                }>;
+            };
+
+            expect(result.exitCode).toBe(1);
+            expect(payload.skills.map(skill => skill.skillId).toSorted())
+                .toEqual([...skillNames].toSorted());
+
+            for (const skill of payload.skills) {
+                expect(skill).toMatchObject({
+                    error: { code: "remove_failed" },
+                    status: "failed",
+                });
+                expect(Object.fromEntries(
+                    skill.targets.map(target => [target.agentId, target.status]),
+                )).toEqual({ claude: "failed", hermes: "removed", universal: "skipped" });
+                // The link still leads to a skill.
+                await expect(stat(join(claudeSkillsDirectory, skill.skillId, "SKILL.md")))
+                    .resolves
+                    .toBeDefined();
+            }
+        }
+        finally {
+            await chmod(claudeSkillsDirectory, 0o755);
+            await sandbox.cleanup();
+        }
+    });
 
     test("skill not installed returns failed with not_installed code", async () => {
         const sandbox = await createCliSandbox();

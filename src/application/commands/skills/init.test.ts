@@ -1,9 +1,23 @@
-import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import {
+    chmod,
+    lstat,
+    mkdir,
+    readFile,
+    readlink,
+    realpath,
+    rmdir,
+    stat,
+    writeFile,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
 
 import { createCliSandbox } from "../../../../__tests__/helpers.ts";
+import {
+    createDirectorySymbolicLinkForTest,
+    readOnlyDirectoriesAreEnforced,
+} from "./__tests__/helpers.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveManagedSkillDirectoryPath,
@@ -419,6 +433,74 @@ describe("skills init command", () => {
             expect(await readFile(join(hermesPath, "SKILL.md"), "utf8")).toBe("mine\n");
         }
         finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test("does not replace an entry that already occupies the skill name", async () => {
+        const sandbox = await createCliSandbox();
+        const claudePath = resolveManagedSkillDirectoryPath(
+            resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"),
+            "shared-skill",
+        );
+        const removedPath = join(sandbox.cwd, "removed");
+
+        try {
+            await mkdir(dirname(claudePath), { recursive: true });
+            await mkdir(removedPath);
+            await createDirectorySymbolicLinkForTest(removedPath, claudePath);
+            await rmdir(removedPath);
+
+            // The link has no target, so it reads as missing while the name is taken.
+            const target = await readlink(claudePath);
+            const result = await sandbox.run([
+                "skills",
+                "init",
+                "shared-skill",
+                "--agent",
+                "universal",
+                "--description",
+                "Use a known package workflow.",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            expect(await readlink(claudePath)).toBe(target);
+        }
+        finally {
+            await sandbox.cleanup();
+        }
+    });
+
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("creates and links a skill when another agent home cannot be read", async () => {
+        const sandbox = await createCliSandbox();
+        const [universalPath, claudePath] = (["universal", "claude"] as const)
+            .map(agentName => resolveManagedSkillDirectoryPath(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                "shared-skill",
+            )) as [string, string];
+        const hermesHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "hermes");
+
+        try {
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal"));
+            await mkdir(resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude"));
+            await mkdir(hermesHomeDirectory);
+            await chmod(hermesHomeDirectory, 0o000);
+
+            const result = await sandbox.run([
+                "skills",
+                "init",
+                "shared-skill",
+                "--agent",
+                "universal",
+                "--description",
+                "Use a known package workflow.",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            expect(await realpath(claudePath)).toBe(await realpath(universalPath));
+        }
+        finally {
+            await chmod(hermesHomeDirectory, 0o755);
             await sandbox.cleanup();
         }
     });

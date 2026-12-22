@@ -4,9 +4,8 @@ import type { SkillMetadata } from "../commands/skills/skill-metadata.ts";
 import type { InstallationMethod } from "./installation.ts";
 import type { SelfUpdatePaths } from "./paths.ts";
 import { mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { resolveStorePaths } from "../../adapters/store/store-path.ts";
-import { removePath } from "../commands/skills/bundled-skill-filesystem.ts";
 import {
     canonicalBundledSkillsDirectoryName,
     managedSkillsDirectoryName,
@@ -19,6 +18,7 @@ import {
 import {
     resolveManagedSkillCanonicalRootDirectoryPath,
 } from "../commands/skills/managed-skill-paths.ts";
+import { createSkillInstallationRemover } from "../commands/skills/skill-publication.ts";
 import { APP_NAME } from "../config/app-config.ts";
 import { pathExists } from "../shared/fs-utils.ts";
 import { detectInstallationMethodFromExecPath } from "./installation.ts";
@@ -38,6 +38,11 @@ export interface UninstallPlanItem {
     category: UninstallItemCategory;
     label: string;
     path: string;
+    /**
+     * The shared copy a linked skill points to. That copy is kept when this
+     * item cannot be removed, so the link is not left dangling.
+     */
+    sharedSkillDirectoryPath?: string;
 }
 
 export interface UninstallRetainedSkill {
@@ -247,18 +252,27 @@ async function addSkillItems(args: {
     }
 
     const hosts = await resolveAvailableManagedSkillHosts(args.options.env);
+    const linkedHosts = hosts.filter(host => host.sharedSkillsDirectoryPath !== undefined);
+    const sharedSkillsDirectoryPath = linkedHosts[0]?.sharedSkillsDirectoryPath;
     // Links go before the shared copy they point to, so a removal that fails
     // half way does not leave a dangling link in an agent's skills directory.
     const [linkedHostSkills, otherHostSkills] = await Promise.all([
-        listManagedSkillInstallationsForHosts(
-            hosts.filter(host => host.sharedSkillsDirectoryPath !== undefined),
-        ),
+        listManagedSkillInstallationsForHosts(linkedHosts),
         listManagedSkillInstallationsForHosts(
             hosts.filter(host => host.sharedSkillsDirectoryPath === undefined),
         ),
     ]);
+    const hostSkills = [
+        ...linkedHostSkills.map(skill => ({
+            ...skill,
+            sharedSkillDirectoryPath: sharedSkillsDirectoryPath === undefined
+                ? undefined
+                : join(sharedSkillsDirectoryPath, basename(skill.path)),
+        })),
+        ...otherHostSkills.map(skill => ({ ...skill, sharedSkillDirectoryPath: undefined })),
+    ];
 
-    for (const skill of [...linkedHostSkills, ...otherHostSkills]) {
+    for (const skill of hostSkills) {
         classifySkillForRemoval({
             category: skill.metadata?.kind === "registry"
                 ? "registry-skill"
@@ -268,6 +282,7 @@ async function addSkillItems(args: {
             path: skill.path,
             purge: args.options.purge,
             retainedSkills: args.retainedSkills,
+            sharedSkillDirectoryPath: skill.sharedSkillDirectoryPath,
         });
     }
 }
@@ -279,6 +294,7 @@ function classifySkillForRemoval(args: {
     path: string;
     purge: boolean;
     retainedSkills: UninstallRetainedSkill[];
+    sharedSkillDirectoryPath?: string;
 }): void {
     if (shouldRemoveManagedSkill(args.metadata, { purge: args.purge })) {
         args.immediate.push({
@@ -287,6 +303,9 @@ function classifySkillForRemoval(args: {
                 ? "Registry skill"
                 : "Bundled skill",
             path: args.path,
+            ...args.sharedSkillDirectoryPath === undefined
+                ? {}
+                : { sharedSkillDirectoryPath: args.sharedSkillDirectoryPath },
         });
         return;
     }
@@ -422,15 +441,42 @@ export async function performSelfUninstall(
     }
 
     const failedPaths: string[] = [];
+    const removeInstallation = createSkillInstallationRemover();
+    const removeItem = async (item: UninstallPlanItem): Promise<void> => {
+        try {
+            // Tolerates a missing path and removes a linked skill directory
+            // without following it, so any throw here is a real failure
+            // (permission denied, busy, read-only fs, ...).
+            const removed = await removeInstallation({
+                installedSkillDirectoryPath: item.path,
+                sharedSkillDirectoryPath: item.sharedSkillDirectoryPath,
+            });
+
+            if (!removed) {
+                failedPaths.push(item.path);
+                options.logger.warn(
+                    { path: item.path },
+                    "Uninstall kept a shared skill because a link to it could not be removed.",
+                );
+            }
+        }
+        catch (error) {
+            failedPaths.push(item.path);
+            options.logger.warn(
+                { err: error, path: item.path },
+                "Uninstall failed to remove a path.",
+            );
+        }
+    };
 
     for (const item of options.plan.immediate) {
-        await removePathTrackingFailures(item.path, failedPaths, options.logger);
+        await removeItem(item);
     }
 
     if (!deferredToHelper) {
         // Unix: the running binary's inode can be unlinked in-process.
         for (const item of options.plan.deferred) {
-            await removePathTrackingFailures(item.path, failedPaths, options.logger);
+            await removeItem(item);
         }
     }
 
@@ -522,21 +568,4 @@ async function spawnWindowsCleanupHelper(options: {
 
 function quotePowerShellSingle(value: string): string {
     return `'${value.replaceAll("'", "''")}'`;
-}
-
-async function removePathTrackingFailures(
-    path: string,
-    failedPaths: string[],
-    logger: Logger,
-): Promise<void> {
-    try {
-        // `removePath` tolerates a missing path and removes a linked skill
-        // directory without following it, so any throw here is a real failure
-        // (permission denied, busy, read-only fs, ...).
-        await removePath(path);
-    }
-    catch (error) {
-        failedPaths.push(path);
-        logger.warn({ err: error, path }, "Uninstall failed to remove a path.");
-    }
 }

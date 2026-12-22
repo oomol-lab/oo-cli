@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, readlink } from "node:fs/promises";
 import { join, relative } from "node:path";
 
 export type SkillDirectoryComparisonVerdict
@@ -78,7 +78,7 @@ async function walkDirectory(
                 relPath,
                 kind: "file",
                 size: content.byteLength,
-                sha256: createHash("sha256").update(content).digest("hex"),
+                sha256: hashContent(content),
             });
             continue;
         }
@@ -88,18 +88,25 @@ async function walkDirectory(
             // pipeline rejects them), so any symlink inside a host directory
             // must be local tampering. Record it with a dedicated kind so the
             // fingerprint diverges from the clean source and the host is
-            // reported as `modified` instead of `controlled`.
+            // reported as `modified` instead of `controlled`. The target is part
+            // of it: two links are only the same when they point to the same place.
             entries.push({
                 relPath,
                 kind: "symlink",
                 size: 0,
-                sha256: "",
+                sha256: hashContent(await readlink(entryPath)),
             });
             continue;
         }
 
-        // Skip sockets / devices / FIFOs.
+        // Sockets, devices, and FIFOs have no content to compare. Failing makes
+        // the verdict "unreadable", so such a directory never passes for equal.
+        throw new Error(`Unsupported file type in skill directory: ${relPath}`);
     }
+}
+
+function hashContent(content: string | Uint8Array): string {
+    return createHash("sha256").update(content).digest("hex");
 }
 
 function fingerprintsEqual(

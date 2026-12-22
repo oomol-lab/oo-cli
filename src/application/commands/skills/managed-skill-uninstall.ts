@@ -411,10 +411,10 @@ async function uninstallLocalSkillFromSources(
         return undefined;
     }
 
-    await removeLocalSkillSource(source);
+    const removals = await removeLocalSkillSource(source);
 
     if (!options.silent) {
-        for (const { path } of [source, ...source.links]) {
+        for (const { path } of removals.filter(removal => removal.status === "removed")) {
             writeLine(
                 context.stdout,
                 context.translator.t("skills.uninstall.success", {
@@ -423,6 +423,12 @@ async function uninstallLocalSkillFromSources(
                 }),
             );
         }
+    }
+
+    const failedRemoval = removals.find(removal => removal.status === "failed");
+
+    if (failedRemoval !== undefined) {
+        throw failedRemoval.error;
     }
 
     context.logger.info(

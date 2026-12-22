@@ -48,7 +48,10 @@ import {
     managedMetadataOfKind,
     readSkillDirectoryState,
 } from "./skill-directory-state.ts";
-import { sortLinkedInstallationsFirst } from "./skill-publication.ts";
+import {
+    createSkillInstallationRemover,
+    sortLinkedInstallationsFirst,
+} from "./skill-publication.ts";
 
 interface SkillsUninstallInput {
     agent?: string;
@@ -345,6 +348,8 @@ async function uninstallBundledSkillForJson(
     let removedCount = 0;
     let lastRemovedVersion: string | undefined;
 
+    const removeInstallation = createSkillInstallationRemover();
+
     for (const installation of sortLinkedInstallationsFirst(installations)) {
         const targetState = installationStates.get(installation)!;
         const installedMetadata = managedMetadataOfKind(targetState, "bundled");
@@ -381,13 +386,16 @@ async function uninstallBundledSkillForJson(
         }
 
         try {
-            await removePath(installation.installedSkillDirectoryPath);
+            const removed = await removeInstallation(installation);
 
-            removedCount += 1;
-            lastRemovedVersion = installedMetadata.version;
+            if (removed) {
+                removedCount += 1;
+                lastRemovedVersion = installedMetadata.version;
+            }
+
             targetsByInstallation.set(installation, {
                 agentId: installation.agentName,
-                status: "removed",
+                status: removed ? "removed" : "skipped",
                 path: installation.installedSkillDirectoryPath,
                 sourcePath: installation.canonicalSkillDirectoryPath,
                 version: null,
@@ -560,6 +568,8 @@ async function uninstallRegistrySkillForJson(
     let packageName: string | undefined;
     let previousVersion: string | undefined;
 
+    const removeInstallation = createSkillInstallationRemover();
+
     for (const installation of sortLinkedInstallationsFirst(hostInstallations)) {
         const targetState = installationStates.get(installation)!;
         const metadata = managedMetadataOfKind(targetState, "registry");
@@ -600,11 +610,15 @@ async function uninstallRegistrySkillForJson(
         previousVersion = metadata.version;
 
         try {
-            await removePath(installation.installedSkillDirectoryPath);
-            removedCount += 1;
+            const removed = await removeInstallation(installation);
+
+            if (removed) {
+                removedCount += 1;
+            }
+
             targetsByInstallation.set(installation, {
                 agentId: installation.agentName,
-                status: "removed",
+                status: removed ? "removed" : "skipped",
                 path: installation.installedSkillDirectoryPath,
                 sourcePath: canonicalDirectoryPath,
                 version: null,
@@ -754,57 +768,40 @@ async function uninstallLocalSkillForJson(
         return undefined;
     }
 
-    try {
-        await removeLocalSkillSource(source);
-        return {
-            skillId: skillName,
-            kind: "local",
-            packageName: null,
-            previousVersion: null,
-            version: null,
-            status: "removed",
-            targets: [source, ...source.links].map(({ agentName: agentId, path }) => ({
-                agentId,
-                status: "removed",
-                path,
-                sourcePath: source.path,
-                version: null,
-                previousVersion: null,
-                previousState: "managed",
-            })),
-        };
-    }
-    catch (error) {
+    const removals = await removeLocalSkillSource(source);
+    const failedRemovals = removals.filter(removal => removal.status === "failed");
+
+    for (const removal of failedRemovals) {
         context.logger.warn(
-            { err: error, agentName: source.agentName, skillName },
+            { err: removal.error, agentName: removal.agentName, skillName },
             "Local skill uninstall failed.",
         );
-        return {
-            skillId: skillName,
-            kind: "local",
-            packageName: null,
-            previousVersion: null,
-            version: null,
-            status: "failed",
-            targets: [{
-                agentId: source.agentName,
-                status: "failed",
-                path: source.path,
-                sourcePath: source.path,
-                version: null,
-                previousVersion: null,
-                previousState: "managed",
-                error: {
-                    code: "remove_failed",
-                    message: uninstallErrorMessages.remove_failed,
-                },
-            }],
-            error: {
-                code: "remove_failed",
-                message: uninstallErrorMessages.remove_failed,
-            },
-        };
     }
+
+    const removeFailedError = {
+        code: "remove_failed",
+        message: uninstallErrorMessages.remove_failed,
+    } as const;
+
+    return {
+        skillId: skillName,
+        kind: "local",
+        packageName: null,
+        previousVersion: null,
+        version: null,
+        status: failedRemovals.length === 0 ? "removed" : "failed",
+        targets: removals.map(removal => ({
+            agentId: removal.agentName,
+            status: removal.status === "kept" ? "skipped" : removal.status,
+            path: removal.path,
+            sourcePath: source.path,
+            version: null,
+            previousVersion: null,
+            previousState: "managed",
+            ...removal.status === "failed" ? { error: removeFailedError } : {},
+        })),
+        ...failedRemovals.length === 0 ? {} : { error: removeFailedError },
+    };
 }
 
 function buildNotInstalledSkillResult(

@@ -7,6 +7,7 @@ import { createTemporaryDirectory } from "../../../../__tests__/helpers.ts";
 import { createDirectorySymbolicLinkForTest } from "./__tests__/helpers.ts";
 import {
     resolveAvailableManagedSkillHosts,
+    resolveManagedSkillHost,
     resolveManagedSkillHostInstallations,
 } from "./managed-skill-hosts.ts";
 
@@ -208,6 +209,24 @@ describe("resolveAvailableManagedSkillHosts", () => {
                 agentName: "claude",
                 homeDirectory: join(rootDirectory, ".claude"),
             }]);
+        }
+        finally {
+            await hostSandbox.cleanup();
+        }
+    });
+
+    test("does not link a directory that a relocated home shares with another agent", async () => {
+        const hostSandbox = await createManagedSkillHostSandbox();
+        const claudeHomeDirectory = join(hostSandbox.rootDirectory, ".claude");
+
+        try {
+            await mkdir(claudeHomeDirectory, { recursive: true });
+
+            const env = { ...hostSandbox.env, HERMES_HOME: claudeHomeDirectory };
+            const claudeHost = { agentName: "claude" as const, homeDirectory: claudeHomeDirectory };
+
+            expect(await resolveAvailableManagedSkillHosts(env)).toContainEqual(claudeHost);
+            await expect(resolveManagedSkillHost(env, "claude")).resolves.toEqual(claudeHost);
         }
         finally {
             await hostSandbox.cleanup();

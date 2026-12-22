@@ -1,5 +1,6 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import process from "node:process";
 
 import { describe, expect, test } from "bun:test";
 import { createTemporaryDirectory } from "../../../../__tests__/helpers.ts";
@@ -81,6 +82,37 @@ describe("compareSkillDirectoryContent", () => {
         const verdict = await compareSkillDirectoryContent(host, source);
 
         expect(verdict).toBe("different");
+    });
+
+    test("compares symlinks by their target", async () => {
+        const root = await createTemporaryDirectory("oo-skills-info-symlink-target");
+        const left = join(root, "left");
+        const right = join(root, "right");
+        const sameAsLeft = join(root, "same");
+
+        for (const [directory, target] of [
+            [left, "a.txt"],
+            [right, "b.txt"],
+            [sameAsLeft, "a.txt"],
+        ] as const) {
+            await mkdir(directory, { recursive: true });
+            await symlink(target, join(directory, "extra.txt"));
+        }
+
+        await expect(compareSkillDirectoryContent(left, right)).resolves.toBe("different");
+        await expect(compareSkillDirectoryContent(left, sameAsLeft)).resolves.toBe("equal");
+    });
+
+    test.skipIf(process.platform === "win32")("never reports a directory with a FIFO as equal", async () => {
+        const root = await createTemporaryDirectory("oo-skills-info-fifo");
+        const left = join(root, "left");
+        const right = join(root, "right");
+
+        await mkdir(left, { recursive: true });
+        await mkdir(right, { recursive: true });
+        await Bun.$`mkfifo ${join(left, "pipe")}`.quiet();
+
+        await expect(compareSkillDirectoryContent(left, right)).resolves.toBe("unreadable");
     });
 
     test("returns equal for nested directories with identical files", async () => {
