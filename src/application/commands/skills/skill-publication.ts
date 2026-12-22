@@ -2,16 +2,9 @@ import type { CliExecutionContext } from "../../contracts/cli.ts";
 import type { BundledSkillAgentName } from "./managed-skill-agents.ts";
 import type { ManagedSkillHostInstallation } from "./managed-skill-hosts.ts";
 
-import { mkdir, realpath, rename, symlink } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
-import process from "node:process";
+import { basename, dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { randomUUIDv7 } from "bun";
-import {
-    publishBundledSkillInstallation,
-    removePath,
-    removeSymbolicLink,
-} from "./bundled-skill-filesystem.ts";
+import { publishBundledSkillInstallation, removePath } from "./bundled-skill-filesystem.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveAvailableManagedSkillHosts,
@@ -20,6 +13,7 @@ import {
 } from "./managed-skill-hosts.ts";
 import { resolveManagedSkillsDirectoryPath } from "./managed-skill-paths.ts";
 import { compareSkillDirectoryContent } from "./skill-directory-comparison.ts";
+import { linkMissingSkillDirectory, linkSkillDirectory } from "./skill-directory-link.ts";
 import { readSkillDirectoryState, resolvesToSamePath } from "./skill-directory-state.ts";
 
 // A skill is released once, into the universal `~/.agents/skills` directory,
@@ -250,103 +244,4 @@ async function isRealManagedSkillDirectory(skillDirectoryPath: string): Promise<
     const state = await readSkillDirectoryState(skillDirectoryPath);
 
     return state.kind === "managed" && state.publicationCurrent;
-}
-
-// Replaces whatever is at `linkPath` with a link to the shared copy. The link
-// is created next to its final path and read through before anything is
-// removed, so a filesystem that refuses or cannot follow links leaves the
-// existing installation untouched. Any failure is reported as `false`: the
-// caller's copy fallback either succeeds or raises the error worth showing.
-async function linkSkillDirectory(
-    sharedSkillDirectoryPath: string,
-    linkPath: string,
-): Promise<boolean> {
-    let temporaryLinkPath: string | undefined;
-
-    try {
-        const linkParentPath = dirname(linkPath);
-
-        await mkdir(linkParentPath, { recursive: true });
-
-        // Already linked. This also covers a path that is the shared copy itself,
-        // reached through an aliased directory: replacing that would destroy it.
-        if (await resolvesToSamePath(linkPath, sharedSkillDirectoryPath)) {
-            return true;
-        }
-
-        const realLinkParentPath = await realpath(linkParentPath);
-
-        temporaryLinkPath = join(realLinkParentPath, `.oo-link-${randomUUIDv7()}`);
-        await createDirectoryLink(
-            sharedSkillDirectoryPath,
-            realLinkParentPath,
-            temporaryLinkPath,
-        );
-
-        if ((await readSkillDirectoryState(temporaryLinkPath)).kind !== "managed") {
-            await removePath(temporaryLinkPath);
-            return false;
-        }
-
-        await removePath(linkPath);
-        await rename(temporaryLinkPath, linkPath);
-
-        return true;
-    }
-    catch {
-        if (temporaryLinkPath !== undefined) {
-            await removePath(temporaryLinkPath).catch(() => undefined);
-        }
-
-        return false;
-    }
-}
-
-// Creates a link at a path nothing occupies. Unlike `linkSkillDirectory` it
-// never replaces anything, not even an entry that appears at the last moment:
-// creating the link fails then, and the error is thrown.
-async function linkMissingSkillDirectory(
-    sharedSkillDirectoryPath: string,
-    linkPath: string,
-): Promise<boolean> {
-    const linkParentPath = dirname(linkPath);
-
-    await mkdir(linkParentPath, { recursive: true });
-    await createDirectoryLink(
-        sharedSkillDirectoryPath,
-        await realpath(linkParentPath),
-        linkPath,
-    );
-
-    if ((await readSkillDirectoryState(linkPath)).kind === "managed") {
-        return true;
-    }
-
-    await removeSymbolicLink(linkPath);
-
-    return false;
-}
-
-async function createDirectoryLink(
-    sharedSkillDirectoryPath: string,
-    realLinkParentPath: string,
-    linkPath: string,
-): Promise<void> {
-    if (process.platform === "win32") {
-        // Junctions need no elevated privilege, but take absolute targets only.
-        await symlink(sharedSkillDirectoryPath, linkPath, "junction");
-        return;
-    }
-
-    // Relative, so the links survive a home directory that is moved or mounted
-    // elsewhere. The agent home is resolved, but a linked `skills` directory in
-    // it is not: links keep working when it is pointed somewhere else.
-    const sharedSkillsDirectoryPath = dirname(sharedSkillDirectoryPath);
-    const linkTargetPath = join(
-        await realpath(dirname(sharedSkillsDirectoryPath)),
-        basename(sharedSkillsDirectoryPath),
-        basename(sharedSkillDirectoryPath),
-    );
-
-    await symlink(relative(realLinkParentPath, linkTargetPath), linkPath, "dir");
 }

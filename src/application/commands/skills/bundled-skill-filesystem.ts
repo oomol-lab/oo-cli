@@ -44,7 +44,7 @@ export async function removePath(path: string): Promise<void> {
         const pathStats = await lstat(path);
 
         if (pathStats.isSymbolicLink()) {
-            await removeSymbolicLink(path);
+            await removeSymbolicPath(path);
             return;
         }
 
@@ -59,9 +59,7 @@ export async function removePath(path: string): Promise<void> {
     }
 }
 
-// Removes a link and nothing else: when a directory has taken its place in the
-// meantime, this fails instead of deleting what the directory holds.
-export async function removeSymbolicLink(
+async function removeSymbolicPath(
     path: string,
 ): Promise<void> {
     try {
