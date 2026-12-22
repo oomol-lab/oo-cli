@@ -1313,7 +1313,8 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   跳过，其余 Agent 仍正常安装；`oo info` 仍会列出该 Agent，便于发现损坏路径。
 - 已停用的 Agent：用 `oo skills agents disable` 停用的 Agent 不会从启动同步或其他
   发布 skill 的命令得到 skill，除非命令用 `--agent` 点名它。卸载 skill 时仍会从
-  已停用的 Agent 中移除。
+  已停用的 Agent 中移除。如果它的 skill 目录同时被某个未停用的 Agent 使用，它仍能
+  看到发布到该目录的 skill。
 - 共享 Agent 目录：如果多个受支持 Agent 的 skill 目录指向同一个位置（例如
   `~/.claude/skills` 软链接到 `~/.agents/skills`），它们会被视为同一个 host：
   skill 只安装一次，并归属到更具体的 Agent，即通用 `~/.agents` host 让位于与
@@ -2054,12 +2055,14 @@ CLI 默认记录受隐私约束的命令使用 telemetry。事件不包含 free-
   的链接。由 `HERMES_HOME` 或 `OPENCLAW_HOME` 指定的 home 不会得到本地 skill。
 - 内置 skill：当 `skills.bundled.auto_sync` 为 `false` 时不会添加内置 skill，请运行
   `oo skills install` 添加。
-- 安全规则：如果同名 skill 不是预期的 oo-managed skill，则保持不变，并报告为
-  `skipped`。
+- 安全规则：如果同名 skill 不是预期的 oo-managed skill，或是来自其他包或其他版本的
+  registry skill，则保持不变，并报告为 `skipped`。
 - 选项：`--json` / `--format json` / `--show-schema-version` 控制输出。
 - 输出(JSON)：结构与 `disable` 相同，skill 状态为 `published`、`skipped` 和 `failed`，
   Agent 状态为 `completed`、`failed` 和 `not-installed`。
-- 退出码：与 `disable` 相同。
+- 退出码：未传 Agent、名称不受支持或传入 `universal` 时退出 `2`，设置不变。设置已保存
+  但部分 skill 未能发布时退出 `1`，排除原因后再次运行同一命令即可发布其余 skill。
+  被跳过的 skill 不影响退出码。
 
 ### `oo skills auto-trigger`
 

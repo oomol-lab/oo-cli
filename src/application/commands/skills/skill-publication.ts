@@ -96,10 +96,10 @@ export async function relinkSkillInstallation(
 }
 
 // Makes a local skill created in the shared directory available to every other
-// agent the user did not exclude. A name an agent already uses is left alone, and there is no copy
-// fallback: a local skill is edited in place, so a copy would only go stale. A
-// skill created anywhere else belongs to that one agent. Returns the agents
-// that now link to the skill.
+// agent the user did not exclude. A name an agent already uses is left alone,
+// and there is no copy fallback: a local skill is edited in place, so a copy
+// would only go stale. A skill created anywhere else belongs to that one agent.
+// Returns the agents that now link to the skill.
 export async function linkLocalSkill(options: {
     /** Links the skill into these agents only. */
     agentNames?: readonly BundledSkillAgentName[];
@@ -121,9 +121,10 @@ export async function linkLocalSkill(options: {
             "Local skill could not be linked into an agent skill directory.",
         );
     };
-    const hosts = (await resolveManagedSkillPublicationHosts(context, {
+    const hosts = await resolveManagedSkillPublicationHosts(context, {
+        agentNames: options.agentNames,
         onHostError: reportHostError,
-    })).filter(host => options.agentNames?.includes(host.agentName) ?? true);
+    });
 
     for (const { agentName, installedSkillDirectoryPath, sharedSkillDirectoryPath }
         of resolveManagedSkillHostInstallations(hosts, basename(skillDirectoryPath))) {

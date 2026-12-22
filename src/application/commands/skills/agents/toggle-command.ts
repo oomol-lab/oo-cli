@@ -15,7 +15,7 @@ import { sharedSkillHostAgentName } from "../managed-skill-hosts.ts";
 
 export interface SkillAgentSkillResult {
     name: string;
-    /** "skipped" is a name the agent already uses for a skill of another kind. */
+    /** "skipped" is a name the agent already uses for something else. */
     status: "failed" | "published" | "removed" | "skipped";
 }
 

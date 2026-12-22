@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -10,6 +10,7 @@ import {
     toRequest,
     writeAuthFile,
 } from "../../../../__tests__/helpers.ts";
+import { readOnlyDirectoriesAreEnforced } from "./__tests__/helpers.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveManagedSkillDirectoryPath,
@@ -31,6 +32,36 @@ function packageInfoResponse(packageName: string, version: string, skillName: st
 }
 
 describe("skills install --json", () => {
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("reports every bundled skill when an agent home cannot be inspected", async () => {
+        const sandbox = await createCliSandbox();
+        const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+
+        try {
+            await mkdir(claudeHomeDirectory, { recursive: true });
+            await chmod(claudeHomeDirectory, 0o000);
+
+            const result = await sandbox.run(
+                ["skills", "install", "--json"],
+                { version: TEST_CLI_VERSION },
+            );
+
+            expect(result.exitCode).toBe(1);
+            expect(JSON.parse(result.stdout)).toMatchObject({
+                skills: [
+                    { skillId: "oo", status: "failed" },
+                    { status: "failed" },
+                    { status: "failed" },
+                    { status: "failed" },
+                ],
+                status: "failed",
+            });
+        }
+        finally {
+            await chmod(claudeHomeDirectory, 0o755);
+            await sandbox.cleanup();
+        }
+    });
+
     test("bundled install returns installed skills with targets", async () => {
         const sandbox = await createCliSandbox();
 

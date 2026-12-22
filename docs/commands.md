@@ -1589,7 +1589,8 @@ except the agents disabled with `oo skills agents disable`.
 - Disabled agents: an agent disabled with `oo skills agents disable` receives no
   skills from startup synchronization or from any other command that publishes
   skills, unless that command names the agent with `--agent`. Uninstalling a
-  skill still removes it from disabled agents.
+  skill still removes it from disabled agents. An agent whose skill directory is
+  also the one of an enabled agent keeps seeing the skills published there.
 - Shared host directories: supported hosts whose skill directories resolve to
   the same location — for example `~/.claude/skills` symlinked to
   `~/.agents/skills` — are one host. The skill is installed there once and is
@@ -2475,13 +2476,17 @@ Publish skills to the named agents again, starting right away.
   `OPENCLAW_HOME` does not receive the local skills.
 - Bundled skills: when `skills.bundled.auto_sync` is `false`, bundled skills are
   not added; run `oo skills install` to add them.
-- Safety: a same-name skill that is not the expected `oo`-managed skill is left
-  untouched and reported as `skipped`.
+- Safety: a same-name skill that is not the expected `oo`-managed skill, or a
+  registry skill from another package or version, is left untouched and reported
+  as `skipped`.
 - Options: `--json` / `--format json` / `--show-schema-version` control output.
 - Output (JSON): same shape as `disable`, with the skill statuses `published`,
   `skipped`, and `failed`, and the agent statuses `completed`, `failed`, and
   `not-installed`.
-- Exit code: as `disable`.
+- Exit code: `2` for a missing or unsupported agent name or for `universal`; the
+  setting is then unchanged. `1` when the setting was saved but some skills could
+  not be published; fix the cause and run the same command again to publish the
+  rest. Skipped skills do not affect the exit code.
 
 ### `oo skills auto-trigger`
 

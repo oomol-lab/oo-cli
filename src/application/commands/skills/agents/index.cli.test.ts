@@ -441,6 +441,96 @@ describe("skills agents enable", () => {
         });
     });
 
+    test("reports a kept registry copy of another version as skipped", async () => {
+        await withSandbox(["claude"], async (sandbox) => {
+            await writeSettings(sandbox, "[skills.agents]\nexclude = [\"claude\"]\n");
+            await seedRegistrySkill({
+                agent: "claude",
+                packageName: "@alice/demo",
+                sandbox,
+                skillName: "demo",
+                version: "1.0.0",
+            });
+            await seedRegistrySkill({
+                packageName: "@alice/demo",
+                sandbox,
+                skillName: "demo",
+                version: "2.0.0",
+            });
+
+            const payload = await runJson(sandbox, ["skills", "agents", "enable", "claude"]);
+
+            expect(payload.results[0].skills).toContainEqual({ name: "demo", status: "skipped" });
+            expect(await readFile(
+                resolveManagedSkillMetadataFilePath(
+                    join(skillsDirectory(sandbox, "claude"), "demo"),
+                ),
+                "utf8",
+            )).toContain("1.0.0");
+        });
+    });
+
+    test("links a local skill into a directory shared with an agent that was already enabled", async () => {
+        await withSandbox(["claude", "trae"], async (sandbox) => {
+            await mkdir(skillsDirectory(sandbox, "claude"), { recursive: true });
+            await createDirectorySymbolicLinkForTest(
+                skillsDirectory(sandbox, "claude"),
+                skillsDirectory(sandbox, "trae"),
+            );
+            await writeSettings(sandbox, "[skills.agents]\nexclude = [\"trae\"]\n");
+            await writeSkill(
+                sandbox,
+                "universal",
+                "shared-note",
+                renderSkillMetadataJson(createLocalSkillMetadata()),
+            );
+
+            const payload = await runJson(sandbox, ["skills", "agents", "enable", "trae"]);
+
+            expect(payload.results[0]).toMatchObject({ agent: "trae", status: "completed" });
+            expect(payload.results[0].skills).toContainEqual({
+                name: "shared-note",
+                status: "published",
+            });
+            expect(await isLink(sandbox, "claude", "shared-note")).toBeTrue();
+        });
+    });
+
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("fails when the shared local skills cannot be read", async () => {
+        await withSandbox(["trae"], async (sandbox) => {
+            await writeSettings(
+                sandbox,
+                "[skills.agents]\nexclude = [\"trae\"]\n\n[skills.bundled]\nauto_sync = false\n",
+            );
+            await writeSkill(
+                sandbox,
+                "universal",
+                "shared-note",
+                renderSkillMetadataJson(createLocalSkillMetadata()),
+            );
+            await chmod(skillsDirectory(sandbox, "universal"), 0o311);
+
+            try {
+                const result = await sandbox.run(
+                    ["skills", "agents", "enable", "trae", "--json"],
+                    { version },
+                );
+
+                expect(result.exitCode).toBe(1);
+                expect(JSON.parse(result.stdout).results).toEqual([
+                    { agent: "trae", skills: [], status: "failed" },
+                ]);
+            }
+            finally {
+                await chmod(skillsDirectory(sandbox, "universal"), 0o755);
+            }
+
+            // Running the command again finishes the job.
+            await runOk(sandbox, ["skills", "agents", "enable", "trae"]);
+            expect(await isLink(sandbox, "trae", "shared-note")).toBeTrue();
+        });
+    });
+
     test("clears a stored name this release does not know", async () => {
         await withSandbox([], async (sandbox) => {
             await writeSettings(sandbox, "[skills.agents]\nexclude = [\"future-agent\", \"trae\"]\n");

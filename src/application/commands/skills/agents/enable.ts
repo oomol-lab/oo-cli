@@ -1,6 +1,6 @@
 import type { CliExecutionContext } from "../../../contracts/cli.ts";
 import type { BundledSkillAgentName } from "../managed-skill-agents.ts";
-import type { SkillMetadata } from "../skill-metadata.ts";
+import type { RegistrySkillMetadata, SkillMetadata } from "../skill-metadata.ts";
 import type { SkillAgentResult, SkillAgentSkillResult } from "./toggle-command.ts";
 
 import {
@@ -31,6 +31,8 @@ import { createSkillAgentsToggleCommand } from "./toggle-command.ts";
 interface ExpectedSkill {
     kind: SkillMetadata["kind"];
     name: string;
+    /** The registry skill that has to be there, not just any of that name. */
+    registryMetadata?: RegistrySkillMetadata;
 }
 
 export const skillsAgentsEnableCommand = createSkillAgentsToggleCommand({
@@ -49,7 +51,7 @@ async function addSkillsToAgents(
 
     const localSkills = await listSharedLocalSkills(context);
 
-    for (const { path } of localSkills) {
+    for (const { path } of localSkills ?? []) {
         await linkLocalSkill({ agentNames, context, skillDirectoryPath: path });
     }
 
@@ -58,7 +60,8 @@ async function addSkillsToAgents(
             ? availableBundledSkillNames.map(name => ({ kind: "bundled", name }) as const)
             : [],
         ...(await listCanonicalRegistrySkills(context)).map(
-            ({ name }) => ({ kind: "registry", name }) as const,
+            ({ metadata, name }) =>
+                ({ kind: "registry", name, registryMetadata: metadata }) as const,
         ),
     ];
 
@@ -66,15 +69,16 @@ async function addSkillsToAgents(
         await readAgentResult(
             agentName,
             publishedSkills,
-            localSkills.map(({ name }) => ({ kind: "local", name })),
+            localSkills?.map(({ name }) => ({ kind: "local", name })),
             context,
         ),
     ));
 }
 
+// Resolves to `undefined` when the shared directory could not be read.
 async function listSharedLocalSkills(
     context: Pick<CliExecutionContext, "env" | "logger">,
-): Promise<{ name: string; path: string }[]> {
+): Promise<{ name: string; path: string }[] | undefined> {
     const skillsDirectoryPath = resolveManagedSkillsDirectoryPath(
         resolveManagedSkillAgentHomeDirectory(context.env, sharedSkillHostAgentName),
     );
@@ -90,14 +94,14 @@ async function listSharedLocalSkills(
             "Shared local skills could not be listed.",
         );
 
-        return [];
+        return undefined;
     }
 }
 
 async function readAgentResult(
     agentName: BundledSkillAgentName,
     publishedSkills: readonly ExpectedSkill[],
-    localSkills: readonly ExpectedSkill[],
+    localSkills: readonly ExpectedSkill[] | undefined,
     context: Pick<CliExecutionContext, "env" | "logger">,
 ): Promise<SkillAgentResult> {
     try {
@@ -108,11 +112,14 @@ async function readAgentResult(
         }
 
         // Local skills only reach an agent through a link to the shared directory.
-        const expectedSkills = host.sharedSkillsDirectoryPath === undefined
-            ? publishedSkills
-            : [...publishedSkills, ...localSkills];
+        const receivesLocalSkills = host.sharedSkillsDirectoryPath !== undefined;
+        const expectedSkills = receivesLocalSkills
+            ? [...publishedSkills, ...localSkills ?? []]
+            : publishedSkills;
         const skills = await Promise.all(
-            expectedSkills.map(async ({ kind, name }): Promise<SkillAgentSkillResult> => {
+            expectedSkills.map(async (
+                { kind, name, registryMetadata },
+            ): Promise<SkillAgentSkillResult> => {
                 const state = await readSkillDirectoryState(
                     resolveManagedSkillHostInstallation(host, name)
                         .installedSkillDirectoryPath,
@@ -122,19 +129,30 @@ async function readAgentResult(
                     return { name, status: "failed" };
                 }
 
-                return {
-                    name,
-                    status: managedMetadataOfKind(state, kind) === undefined
-                        ? "skipped"
-                        : "published",
-                };
+                const metadata = managedMetadataOfKind(state, kind);
+                // The synchronization keeps a registry copy of another package
+                // or version, so its presence alone is no publication.
+                const isExpected = metadata !== undefined
+                    && (
+                        registryMetadata === undefined
+                        || (
+                            metadata.kind === "registry"
+                            && metadata.packageName === registryMetadata.packageName
+                            && metadata.version === registryMetadata.version
+                        )
+                    );
+
+                return { name, status: isExpected ? "published" : "skipped" };
             }),
         );
 
         return {
             agent: agentName,
             skills: skills.sort((left, right) => left.name.localeCompare(right.name)),
-            status: skills.some(skill => skill.status === "failed") ? "failed" : "completed",
+            status: (receivesLocalSkills && localSkills === undefined)
+                || skills.some(skill => skill.status === "failed")
+                ? "failed"
+                : "completed",
         };
     }
     catch (error) {

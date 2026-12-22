@@ -69,17 +69,20 @@ export async function resolveAvailableManagedSkillHosts(
  */
 export async function resolveManagedSkillPublicationHosts(
     context: Pick<CliExecutionContext, "env" | "settingsStore">,
-    options: ResolveManagedSkillHostsOptions = {},
+    options: ResolveManagedSkillHostsOptions & {
+        /** Lists these agents only. */
+        agentNames?: readonly BundledSkillAgentName[];
+    } = {},
 ): Promise<ManagedSkillHost[]> {
     const excludedAgentNames = getExcludedSkillAgents(
         await context.settingsStore.read(),
     );
 
-    // Excluded before aliased hosts are collapsed: an excluded agent can share
-    // its directory with one that is not, which must then stand for it.
+    // Agents are left out before aliased hosts are collapsed: one that is left
+    // out can share its directory with one that is not, which must stand for it.
     return await resolveManagedSkillHosts(
         context.env,
-        availableBundledSkillAgentNames.filter(
+        (options.agentNames ?? availableBundledSkillAgentNames).filter(
             agentName => !isExcludedSkillAgent(agentName, excludedAgentNames),
         ),
         options,
