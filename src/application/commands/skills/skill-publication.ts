@@ -12,10 +12,13 @@ import {
     removePath,
     removeSymbolicLink,
 } from "./bundled-skill-filesystem.ts";
+import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
     resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
+    sharedSkillHostAgentName,
 } from "./managed-skill-hosts.ts";
+import { resolveManagedSkillsDirectoryPath } from "./managed-skill-paths.ts";
 import { compareSkillDirectoryContent } from "./skill-directory-comparison.ts";
 import { readSkillDirectoryState, resolvesToSamePath } from "./skill-directory-state.ts";
 
@@ -108,6 +111,11 @@ export async function linkLocalSkill(options: {
     skillDirectoryPath: string;
 }): Promise<BundledSkillAgentName[]> {
     const { context, skillDirectoryPath } = options;
+
+    if (!(await isSharedSkillDirectory(context.env, skillDirectoryPath))) {
+        return [];
+    }
+
     const linkedAgentNames: BundledSkillAgentName[] = [];
     // The skill itself is in place; an agent directory that cannot be read or
     // written is no reason to fail its creation or to skip the other agents.
@@ -126,7 +134,6 @@ export async function linkLocalSkill(options: {
         try {
             if (
                 sharedSkillDirectoryPath !== undefined
-                && await resolvesToSamePath(skillDirectoryPath, sharedSkillDirectoryPath)
                 && (await readSkillDirectoryState(installedSkillDirectoryPath)).kind === "missing"
                 && await linkMissingSkillDirectory(
                     sharedSkillDirectoryPath,
@@ -142,6 +149,26 @@ export async function linkLocalSkill(options: {
     }
 
     return linkedAgentNames;
+}
+
+// Whether a readable skill directory lies in the directory other agents link to.
+export async function isSharedSkillDirectory(
+    env: Record<string, string | undefined>,
+    skillDirectoryPath: string,
+): Promise<boolean> {
+    try {
+        return await resolvesToSamePath(
+            dirname(skillDirectoryPath),
+            resolveManagedSkillsDirectoryPath(
+                resolveManagedSkillAgentHomeDirectory(env, sharedSkillHostAgentName),
+            ),
+        );
+    }
+    catch {
+        // The skill itself is readable, so a shared directory that is not must
+        // be somewhere else.
+        return false;
+    }
 }
 
 // Links can only be made once the copy they point to is in place.

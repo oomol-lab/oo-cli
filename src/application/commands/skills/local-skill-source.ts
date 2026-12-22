@@ -5,7 +5,6 @@ import {
     availableBundledSkillAgentNames,
     resolveManagedSkillAgentHomeDirectory,
 } from "./managed-skill-agents.ts";
-import { sharedSkillHostAgentName } from "./managed-skill-hosts.ts";
 import { readSkillsDirectoryEntries } from "./managed-skill-listings.ts";
 import {
     resolveManagedSkillDirectoryPath,
@@ -14,9 +13,8 @@ import {
 import {
     managedMetadataOfKind,
     readSkillDirectoryState,
-    resolvesToSamePath,
 } from "./skill-directory-state.ts";
-import { createSkillInstallationRemover } from "./skill-publication.ts";
+import { createSkillInstallationRemover, isSharedSkillDirectory } from "./skill-publication.ts";
 
 interface LocalSkillLocation {
     agentName: BundledSkillAgentName;
@@ -107,35 +105,13 @@ export async function listLocalSkillSources(
 
     if (unreadableAgentError !== undefined) {
         for (const source of sources) {
-            if (await isSharedSkillDirectory(context.env, source)) {
+            if (await isSharedSkillDirectory(context.env, source.path)) {
                 source.unreadableLinksError = unreadableAgentError;
             }
         }
     }
 
     return sources;
-}
-
-// Only skills in the shared directory are linked into other agents.
-async function isSharedSkillDirectory(
-    env: Record<string, string | undefined>,
-    { name, path }: Pick<LocalSkillSource, "name" | "path">,
-): Promise<boolean> {
-    if ((await lstat(path)).isSymbolicLink()) {
-        return false;
-    }
-
-    try {
-        return await resolvesToSamePath(path, resolveManagedSkillDirectoryPath(
-            resolveManagedSkillAgentHomeDirectory(env, sharedSkillHostAgentName),
-            name,
-        ));
-    }
-    catch {
-        // `path` itself is readable, so an unreadable shared directory is
-        // somewhere else.
-        return false;
-    }
 }
 
 export interface LocalSkillRemoval extends LocalSkillLocation {

@@ -505,6 +505,38 @@ describe("skills init command", () => {
         }
     });
 
+    test.skipIf(!readOnlyDirectoriesAreEnforced)("creates a skill for one agent when the shared home cannot be read", async () => {
+        const sandbox = await createCliSandbox();
+        const claudeHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "claude");
+        const universalHomeDirectory = resolveManagedSkillAgentHomeDirectory(sandbox.env, "universal");
+
+        try {
+            await mkdir(claudeHomeDirectory, { recursive: true });
+            await mkdir(universalHomeDirectory, { recursive: true });
+            await chmod(universalHomeDirectory, 0o000);
+
+            const result = await sandbox.run([
+                "skills",
+                "init",
+                "claude-skill",
+                "--agent",
+                "claude",
+                "--description",
+                "Use a known package workflow.",
+            ]);
+
+            expect(result.exitCode).toBe(0);
+            await expect(stat(join(
+                resolveManagedSkillDirectoryPath(claudeHomeDirectory, "claude-skill"),
+                "SKILL.md",
+            ))).resolves.toBeDefined();
+        }
+        finally {
+            await chmod(universalHomeDirectory, 0o755);
+            await sandbox.cleanup();
+        }
+    });
+
     test("keeps a skill created for one agent out of the other agents", async () => {
         const sandbox = await createCliSandbox();
 
