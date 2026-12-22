@@ -467,6 +467,33 @@ const commandTelemetryDecisions = {
         ],
         reason: "Records bucketed counts, package- and skill-filter usage, and bounded package-name samples; never records skill names, versions, or paths.",
     },
+    "skills.agents": {
+        kind: "generic",
+        reason: "Command group; child commands record safe agent-count dimensions.",
+    },
+    "skills.agents.disable": {
+        kind: "properties",
+        properties: [
+            "agent_count_bucket",
+            "failed_count_bucket",
+        ],
+        reason: "Records bucketed counts of requested and failed agents; never records agent names, skill names, or paths.",
+    },
+    "skills.agents.enable": {
+        kind: "properties",
+        properties: [
+            "agent_count_bucket",
+            "failed_count_bucket",
+        ],
+        reason: "Records bucketed counts of requested and failed agents; never records agent names, skill names, or paths.",
+    },
+    "skills.agents.list": {
+        kind: "properties",
+        properties: [
+            "disabled_count_bucket",
+        ],
+        reason: "Records a bucketed count of disabled agents; never records agent names or paths.",
+    },
     "skills.auto-trigger": {
         kind: "generic",
         reason: "Command group; child commands record safe auto-trigger dimensions.",

@@ -16,8 +16,8 @@ import {
 } from "./interactive-prompts.ts";
 import {
     createMissingManagedSkillHostError,
-    resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
 } from "./managed-skill-hosts.ts";
 import {
     isManagedSkillPathContained,
@@ -79,7 +79,7 @@ export async function installRegistrySkills(
     context: CliExecutionContext,
 ): Promise<ManagedSkillInstallSummary[]> {
     const { account } = await requireIdentity(context);
-    const availableHosts = await resolveAvailableManagedSkillHosts(context.env);
+    const availableHosts = await resolveManagedSkillPublicationHosts(context);
     const shouldRecordTelemetry = request.recordTelemetry !== false;
     const shouldWriteOutput = request.writeOutput !== false;
 

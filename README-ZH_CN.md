@@ -79,7 +79,8 @@ Codex、Claude Code、Hermes、CodeBuddy、WorkBuddy、Trae、Trae CN、OpenClaw
 QoderWork、DeepSeek TUI。
 
 内置 skill 会随 `oo` 每次发布同步更新。具体的 skill 安装位置和手动管理方式见
-[命令参考](./docs/commands.zh-CN.md)。
+[命令参考](./docs/commands.zh-CN.md)。如果不想让某个 Agent 接收 skill，运行
+`oo skills agents disable <agent>`，例如 `trae-cn`。
 
 当请求与内置 skill 匹配时，Agent 可能会自行使用它。若希望必须由你点名后才触发，
 运行 `oo skills auto-trigger off --all`（也可只指定其中几个）。skill 仍然安装

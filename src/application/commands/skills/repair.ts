@@ -22,9 +22,9 @@ import {
 } from "./managed-skill-agents.ts";
 import {
     createMissingManagedSkillHostError,
-    resolveAvailableManagedSkillHosts,
     resolveManagedSkillHost,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
 } from "./managed-skill-hosts.ts";
 import {
     isManagedSkillPathContained,
@@ -177,7 +177,7 @@ async function resolveRepairHosts(
     context: CliExecutionContext,
 ): Promise<ManagedSkillHost[]> {
     if (requested.length === 0) {
-        const hosts = await resolveAvailableManagedSkillHosts(context.env);
+        const hosts = await resolveManagedSkillPublicationHosts(context);
 
         if (hosts.length === 0) {
             throw createMissingManagedSkillHostError(context.env);

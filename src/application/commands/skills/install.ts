@@ -41,7 +41,7 @@ import { installRegistrySkills } from "./registry-skill-install.ts";
 import {
     installBundledSkill,
     isBundledSkillName,
-    resolveAvailableBundledSkillHostInstallations,
+    resolveBundledSkillPublicationInstallations,
 } from "./shared.ts";
 import {
     isSkillDirectoryAbsent,
@@ -941,7 +941,7 @@ async function installBundledSkillForJson(
     context: CliExecutionContext,
     options: { force: boolean },
 ): Promise<SkillResult> {
-    const installations = await resolveAvailableBundledSkillHostInstallations(
+    const installations = await resolveBundledSkillPublicationInstallations(
         context,
         skillName,
     );

@@ -1,3 +1,4 @@
+import type { AppSettings } from "../../schemas/settings.ts";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -9,6 +10,7 @@ import {
     resolveAvailableManagedSkillHosts,
     resolveManagedSkillHost,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
 } from "./managed-skill-hosts.ts";
 
 describe("resolveAvailableManagedSkillHosts", () => {
@@ -252,6 +254,68 @@ describe("resolveAvailableManagedSkillHosts", () => {
         }
     });
 });
+
+describe("resolveManagedSkillPublicationHosts", () => {
+    test("leaves out excluded agents that the scan still lists", async () => {
+        const hostSandbox = await createManagedSkillHostSandbox();
+
+        try {
+            await mkdir(join(hostSandbox.rootDirectory, ".claude"), { recursive: true });
+            await mkdir(join(hostSandbox.rootDirectory, ".trae-cn"), { recursive: true });
+
+            expect(await readPublicationAgentNames(hostSandbox.env, [
+                "trae-cn",
+                "universal",
+                "future-agent",
+            ])).toEqual(["universal", "claude"]);
+            expect(
+                (await resolveAvailableManagedSkillHosts(hostSandbox.env))
+                    .map(host => host.agentName),
+            ).toEqual(["universal", "claude", "trae-cn"]);
+        }
+        finally {
+            await hostSandbox.cleanup();
+        }
+    });
+
+    test("keeps a directory that an excluded agent shares with another agent", async () => {
+        const hostSandbox = await createManagedSkillHostSandbox();
+        const { rootDirectory } = hostSandbox;
+
+        try {
+            await mkdir(join(rootDirectory, ".agents", "skills"), { recursive: true });
+            await mkdir(join(rootDirectory, ".claude"), { recursive: true });
+            await createDirectorySymbolicLinkForTest(
+                join(rootDirectory, ".agents", "skills"),
+                join(rootDirectory, ".claude", "skills"),
+            );
+
+            expect(await readPublicationAgentNames(hostSandbox.env, [])).toEqual(["claude"]);
+            expect(await readPublicationAgentNames(hostSandbox.env, ["claude"])).toEqual(["universal"]);
+        }
+        finally {
+            await hostSandbox.cleanup();
+        }
+    });
+});
+
+async function readPublicationAgentNames(
+    env: Record<string, string | undefined>,
+    exclude: string[],
+): Promise<string[]> {
+    const settings: AppSettings = { skills: { agents: { exclude } } };
+    const hosts = await resolveManagedSkillPublicationHosts({
+        env,
+        settingsStore: {
+            getFilePath: () => "",
+            read: async () => settings,
+            update: async updater => updater(settings),
+            write: async next => next,
+        },
+    });
+
+    return hosts.map(host => host.agentName);
+}
 
 // Every host test needs an empty home directory tree plus the environment that
 // points home resolution at it, and must remove the tree afterwards.

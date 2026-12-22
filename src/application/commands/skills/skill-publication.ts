@@ -7,8 +7,8 @@ import { isDeepStrictEqual } from "node:util";
 import { publishBundledSkillInstallation, removePath } from "./bundled-skill-filesystem.ts";
 import { resolveManagedSkillAgentHomeDirectory } from "./managed-skill-agents.ts";
 import {
-    resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
     sharedSkillHostAgentName,
 } from "./managed-skill-hosts.ts";
 import { resolveManagedSkillsDirectoryPath } from "./managed-skill-paths.ts";
@@ -96,12 +96,14 @@ export async function relinkSkillInstallation(
 }
 
 // Makes a local skill created in the shared directory available to every other
-// agent. A name an agent already uses is left alone, and there is no copy
+// agent the user did not exclude. A name an agent already uses is left alone, and there is no copy
 // fallback: a local skill is edited in place, so a copy would only go stale. A
 // skill created anywhere else belongs to that one agent. Returns the agents
 // that now link to the skill.
 export async function linkLocalSkill(options: {
-    context: Pick<CliExecutionContext, "env" | "logger">;
+    /** Links the skill into these agents only. */
+    agentNames?: readonly BundledSkillAgentName[];
+    context: Pick<CliExecutionContext, "env" | "logger" | "settingsStore">;
     skillDirectoryPath: string;
 }): Promise<BundledSkillAgentName[]> {
     const { context, skillDirectoryPath } = options;
@@ -119,9 +121,9 @@ export async function linkLocalSkill(options: {
             "Local skill could not be linked into an agent skill directory.",
         );
     };
-    const hosts = await resolveAvailableManagedSkillHosts(context.env, {
+    const hosts = (await resolveManagedSkillPublicationHosts(context, {
         onHostError: reportHostError,
-    });
+    })).filter(host => options.agentNames?.includes(host.agentName) ?? true);
 
     for (const { agentName, installedSkillDirectoryPath, sharedSkillDirectoryPath }
         of resolveManagedSkillHostInstallations(hosts, basename(skillDirectoryPath))) {

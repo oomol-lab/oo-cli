@@ -4,15 +4,18 @@ import { parse as parseToml } from "smol-toml";
 import {
     addAutoTriggerDisabledSkills,
     addDismissedSkillRecommendations,
+    addExcludedSkillAgents,
     getAutoTriggerDisabledSkills,
     getConfiguredBundledSkillAutoSync,
     getDismissedSkillRecommendations,
+    getExcludedSkillAgents,
     getLegacyIdentityTeam,
     isBundledSkillAutoSyncEnabled,
     isSkillAutoTriggerDisabledForAll,
     isSkillRecommendationsMuted,
     removeAutoTriggerDisabledSkills,
     removeDismissedSkillRecommendations,
+    removeExcludedSkillAgents,
     renderSettingsFile,
     setBundledSkillAutoSync,
     setSkillAutoTriggerDisabledForAll,
@@ -21,6 +24,41 @@ import {
     unsetBundledSkillAutoSync,
     unsetLegacyIdentityTeam,
 } from "./settings.ts";
+
+describe("excluded skill agents settings", () => {
+    test("sorts, de-duplicates, and round-trips the list", () => {
+        const settings = addExcludedSkillAgents(
+            addExcludedSkillAgents({}, ["trae-cn"]),
+            ["hermes", "trae-cn"],
+        );
+        const parsed = settingsFileReadSchema.parse(
+            parseToml(renderSettingsFile(settings)),
+        );
+
+        expect(getExcludedSkillAgents(parsed)).toEqual(["hermes", "trae-cn"]);
+    });
+
+    test("keeps a name this release does not know across a settings write", () => {
+        const settings = addExcludedSkillAgents({}, ["future-agent"]);
+
+        expect(renderSettingsFile(settings)).toContain(
+            "[skills.agents]\nexclude = [ \"future-agent\" ]",
+        );
+    });
+
+    test("drops the section with the last entry and leaves the others alone", () => {
+        const settings = addExcludedSkillAgents(
+            setBundledSkillAutoSync({}, false),
+            ["hermes", "trae"],
+        );
+        const remaining = removeExcludedSkillAgents(settings, ["hermes", "claude"]);
+        const cleared = removeExcludedSkillAgents(remaining, ["trae"]);
+
+        expect(getExcludedSkillAgents(remaining)).toEqual(["trae"]);
+        expect(cleared).toEqual({ skills: { bundled: { auto_sync: false } } });
+        expect(renderSettingsFile(cleared)).not.toContain("\n[skills.agents]");
+    });
+});
 
 describe("skill auto-trigger settings", () => {
     test("defaults to auto-trigger enabled with no per-skill entries", () => {

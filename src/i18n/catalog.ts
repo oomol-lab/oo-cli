@@ -900,6 +900,45 @@ export const enMessages = {
     "skills.checkUpdate.failuresHeader": "Failures:",
     "skills.checkUpdate.failuresLine":
         "  {skillId}: {message}",
+    "commands.skills.agents.description":
+        "Choose which agents oo adds skills to. By default that is every supported agent whose home directory exists.",
+    "commands.skills.agents.summary": "Choose which agents receive skills",
+    "commands.skills.agents.list.description":
+        "List the supported agents and whether oo adds skills to them.",
+    "commands.skills.agents.list.summary": "List agents that receive skills",
+    "commands.skills.agents.disable.description":
+        "Stop adding skills to the given agents and remove the bundled and registry skills oo added to them. Local skills created in those agents are kept.",
+    "commands.skills.agents.disable.summary": "Stop adding skills to agents",
+    "commands.skills.agents.enable.description":
+        "Add skills to the given agents again, starting now.",
+    "commands.skills.agents.enable.summary": "Add skills to agents again",
+    "arguments.skills.agents.disable.agents": "Agent(s) to stop adding skills to",
+    "arguments.skills.agents.enable.agents": "Agent(s) to add skills to again",
+    "errors.skills.agents.missingAgent":
+        "Pass at least one agent. Supported agents: {agents}.",
+    "errors.skills.agents.invalidAgent":
+        "Unsupported skill agent: {value}. Use {agents}.",
+    "errors.skills.agents.universalRequired":
+        "The universal agent cannot be disabled: other agents link to the skills in ~/.agents/skills.",
+    "errors.skills.agents.disableFailed":
+        "Saved the setting, but could not remove: {targets}. Run `oo skills agents disable {agents}` again to finish.",
+    "errors.skills.agents.enableFailed":
+        "Saved the setting, but could not add: {targets}. Run `oo skills agents enable {agents}` again to finish.",
+    "skills.agents.disable.success": "oo no longer adds skills to: {agents}",
+    "skills.agents.disable.line": "  {agent}: removed {count} skill(s)",
+    "skills.agents.disable.notInstalled": "  {agent}: not installed, nothing to remove",
+    "skills.agents.disable.sharedDirectory":
+        "  {agent}: kept its skills, because an enabled agent uses the same skill directory",
+    "skills.agents.enable.success": "oo adds skills again to: {agents}",
+    "skills.agents.enable.line": "  {agent}: {count} skill(s) available",
+    "skills.agents.enable.notInstalled":
+        "  {agent}: not installed, skills are added once it is",
+    "skills.agents.enable.skipped":
+        "  {agent}: skipped {count} skill(s) whose name is already in use: {skills}",
+    "skills.agents.list.line": "{agent} ({id}): {state}",
+    "skills.agents.list.lineNotInstalled": "{agent} ({id}): {state}, not installed",
+    "skills.agents.state.disabled": "disabled",
+    "skills.agents.state.enabled": "enabled",
     "commands.skills.autoTrigger.description":
         "Control whether agents may load a bundled skill on their own. Turning auto-trigger off leaves the skill installed and invocable by name, and republishes the bundled skills so the change reaches every agent.",
     "commands.skills.autoTrigger.summary": "Control bundled skill auto-trigger",
@@ -2595,6 +2634,45 @@ export const zhMessages = {
     "skills.checkUpdate.failuresHeader": "失败：",
     "skills.checkUpdate.failuresLine":
         "  {skillId}：{message}",
+    "commands.skills.agents.description":
+        "选择 oo 向哪些 Agent 添加 skill。默认是所有 home 目录已存在的受支持 Agent。",
+    "commands.skills.agents.summary": "选择接收 skill 的 Agent",
+    "commands.skills.agents.list.description":
+        "列出受支持的 Agent，以及 oo 是否向它们添加 skill。",
+    "commands.skills.agents.list.summary": "列出接收 skill 的 Agent",
+    "commands.skills.agents.disable.description":
+        "不再向指定 Agent 添加 skill，并删除 oo 已添加到其中的内置和 registry skill。在这些 Agent 中创建的本地 skill 会保留。",
+    "commands.skills.agents.disable.summary": "停止向 Agent 添加 skill",
+    "commands.skills.agents.enable.description":
+        "重新向指定 Agent 添加 skill，立即生效。",
+    "commands.skills.agents.enable.summary": "重新向 Agent 添加 skill",
+    "arguments.skills.agents.disable.agents": "不再添加 skill 的 Agent(可指定多个)",
+    "arguments.skills.agents.enable.agents": "重新添加 skill 的 Agent(可指定多个)",
+    "errors.skills.agents.missingAgent":
+        "请至少传入一个 Agent。支持的 Agent：{agents}。",
+    "errors.skills.agents.invalidAgent":
+        "不支持的 skill Agent：{value}。请使用 {agents}。",
+    "errors.skills.agents.universalRequired":
+        "universal 不能停用：其他 Agent 会链接到 ~/.agents/skills 中的 skill。",
+    "errors.skills.agents.disableFailed":
+        "设置已保存，但以下内容未能删除：{targets}。请再次运行 `oo skills agents disable {agents}` 完成操作。",
+    "errors.skills.agents.enableFailed":
+        "设置已保存，但以下内容未能添加：{targets}。请再次运行 `oo skills agents enable {agents}` 完成操作。",
+    "skills.agents.disable.success": "oo 不再向以下 Agent 添加 skill：{agents}",
+    "skills.agents.disable.line": "  {agent}：已删除 {count} 个 skill",
+    "skills.agents.disable.notInstalled": "  {agent}：未安装，没有可删除的内容",
+    "skills.agents.disable.sharedDirectory":
+        "  {agent}：保留其中的 skill，因为有已启用的 Agent 使用同一个 skill 目录",
+    "skills.agents.enable.success": "oo 重新向以下 Agent 添加 skill：{agents}",
+    "skills.agents.enable.line": "  {agent}：{count} 个 skill 可用",
+    "skills.agents.enable.notInstalled":
+        "  {agent}：未安装，安装后会自动添加 skill",
+    "skills.agents.enable.skipped":
+        "  {agent}：跳过 {count} 个名称已被占用的 skill：{skills}",
+    "skills.agents.list.line": "{agent} ({id})：{state}",
+    "skills.agents.list.lineNotInstalled": "{agent} ({id})：{state}，未安装",
+    "skills.agents.state.disabled": "已停用",
+    "skills.agents.state.enabled": "已启用",
     "commands.skills.autoTrigger.description":
         "控制 agent 能否自行加载内置 skill。关闭自动触发后 skill 仍然安装着、仍可按名调用，同时会重新发布内置 skill，使改动对每个 agent 生效。",
     "commands.skills.autoTrigger.summary": "控制内置 skill 的自动触发",

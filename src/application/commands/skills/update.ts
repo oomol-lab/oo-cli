@@ -23,8 +23,8 @@ import {
 } from "./installed-skills.ts";
 import {
     createMissingManagedSkillHostError,
-    resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
+    resolveManagedSkillPublicationHosts,
 } from "./managed-skill-hosts.ts";
 import {
     resolveManagedSkillCanonicalDirectoryPath,
@@ -179,7 +179,7 @@ export async function updateManagedSkills(
     },
     context: CliExecutionContext,
 ): Promise<void> {
-    const availableHosts = await resolveAvailableManagedSkillHosts(context.env);
+    const availableHosts = await resolveManagedSkillPublicationHosts(context);
 
     if (availableHosts.length === 0) {
         throw createMissingManagedSkillHostError(context.env);
@@ -648,7 +648,7 @@ async function runUpdateJsonReport(
 ): Promise<UpdateReport> {
     const errors: SkillOperationError[] = [];
     const skillFilterTokens = normalizeSkillFilterTokens(request.skillFilter);
-    const availableHosts = await resolveAvailableManagedSkillHosts(context.env);
+    const availableHosts = await resolveManagedSkillPublicationHosts(context);
 
     if (availableHosts.length === 0) {
         errors.push({
