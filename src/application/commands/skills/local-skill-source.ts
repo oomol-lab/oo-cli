@@ -5,6 +5,7 @@ import {
     availableBundledSkillAgentNames,
     resolveManagedSkillAgentHomeDirectory,
 } from "./managed-skill-agents.ts";
+import { sharedSkillHostAgentName } from "./managed-skill-hosts.ts";
 import { readSkillsDirectoryEntries } from "./managed-skill-listings.ts";
 import {
     resolveManagedSkillDirectoryPath,
@@ -13,6 +14,7 @@ import {
 import {
     managedMetadataOfKind,
     readSkillDirectoryState,
+    resolvesToSamePath,
 } from "./skill-directory-state.ts";
 import { createSkillInstallationRemover } from "./skill-publication.ts";
 
@@ -28,6 +30,11 @@ export interface LocalSkillSource extends LocalSkillLocation {
      */
     links: LocalSkillLocation[];
     name: string;
+    /**
+     * Set when an agent that may link to this skill could not be read, so
+     * `links` may be incomplete and the skill must not be removed.
+     */
+    unreadableLinksError?: unknown;
 }
 
 interface LocalSkillEntry extends LocalSkillLocation {
@@ -58,22 +65,35 @@ export async function listLocalSkillSources(
         agentName?: BundledSkillAgentName;
     } = {},
 ): Promise<LocalSkillSource[]> {
+    let unreadableAgentError: unknown;
     // Every agent is scanned even when one is requested: its skill may be the
-    // one that other agents link to.
+    // one that other agents link to. The other agents are not what was asked
+    // for, so one that cannot be read does not fail the listing.
     const entries = (await Promise.all(
-        availableBundledSkillAgentNames.map(
-            agentName => listAgentLocalSkillEntries(context.env, agentName),
-        ),
+        availableBundledSkillAgentNames.map(async (agentName) => {
+            try {
+                return await listAgentLocalSkillEntries(context.env, agentName);
+            }
+            catch (error) {
+                if (options.agentName === undefined || options.agentName === agentName) {
+                    throw error;
+                }
+
+                unreadableAgentError = error;
+
+                return [];
+            }
+        }),
     )).flat();
     const linkedRealPaths = new Set(
         entries.filter(entry => !entry.isLink).map(entry => entry.realPath),
     );
 
-    return entries
+    const sources = entries
         .filter(entry => options.agentName === undefined
             ? !entry.isLink || !linkedRealPaths.has(entry.realPath)
             : entry.agentName === options.agentName)
-        .map(entry => ({
+        .map((entry): LocalSkillSource => ({
             agentName: entry.agentName,
             links: entry.isLink
                 ? []
@@ -84,6 +104,38 @@ export async function listLocalSkillSources(
             path: entry.path,
         }))
         .sort(compareLocalSkillSources);
+
+    if (unreadableAgentError !== undefined) {
+        for (const source of sources) {
+            if (await isSharedSkillDirectory(context.env, source)) {
+                source.unreadableLinksError = unreadableAgentError;
+            }
+        }
+    }
+
+    return sources;
+}
+
+// Only skills in the shared directory are linked into other agents.
+async function isSharedSkillDirectory(
+    env: Record<string, string | undefined>,
+    { name, path }: Pick<LocalSkillSource, "name" | "path">,
+): Promise<boolean> {
+    if ((await lstat(path)).isSymbolicLink()) {
+        return false;
+    }
+
+    try {
+        return await resolvesToSamePath(path, resolveManagedSkillDirectoryPath(
+            resolveManagedSkillAgentHomeDirectory(env, sharedSkillHostAgentName),
+            name,
+        ));
+    }
+    catch {
+        // `path` itself is readable, so an unreadable shared directory is
+        // somewhere else.
+        return false;
+    }
 }
 
 export interface LocalSkillRemoval extends LocalSkillLocation {
@@ -94,9 +146,19 @@ export interface LocalSkillRemoval extends LocalSkillLocation {
 
 // Removes a local skill together with the links to it, links first. Reports
 // every location, the skill itself first; a failure does not stop the others.
+// Nothing is removed when not every link could be found.
 export async function removeLocalSkillSource(
     source: LocalSkillSource,
 ): Promise<LocalSkillRemoval[]> {
+    if (source.unreadableLinksError !== undefined) {
+        return [{
+            agentName: source.agentName,
+            error: source.unreadableLinksError,
+            path: source.path,
+            status: "failed",
+        }];
+    }
+
     const removeInstallation = createSkillInstallationRemover();
     const removeLocation = async (
         { agentName, path }: LocalSkillLocation,

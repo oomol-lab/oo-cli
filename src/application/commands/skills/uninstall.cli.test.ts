@@ -497,6 +497,49 @@ describe("skills uninstall --json", () => {
         }
     });
 
+    for (const [agentName, exitCode] of [["claude", 0], ["universal", 1]] as const) {
+        test.skipIf(!readOnlyDirectoriesAreEnforced)(`local skill uninstall --agent ${agentName} with an unlistable other agent exits ${exitCode}`, async () => {
+            const sandbox = await createCliSandbox();
+            const hermesSkillsDirectory = join(
+                resolveManagedSkillAgentHomeDirectory(sandbox.env, "hermes"),
+                "skills",
+            );
+
+            try {
+                await seedLocalSkill({ sandbox, skillName: "local-demo", agent: agentName });
+                await mkdir(hermesSkillsDirectory, { recursive: true });
+                await chmod(hermesSkillsDirectory, 0o111);
+
+                const result = await sandbox.run(
+                    ["skills", "uninstall", "local-demo", "--agent", agentName, "--json"],
+                    { version: TEST_CLI_VERSION },
+                );
+                const skillStat = lstat(resolveManagedSkillDirectoryPath(
+                    resolveManagedSkillAgentHomeDirectory(sandbox.env, agentName),
+                    "local-demo",
+                ));
+
+                expect(result.exitCode).toBe(exitCode);
+
+                // Only the shared copy can have a link in the unlistable directory.
+                if (agentName === "universal") {
+                    expect(JSON.parse(result.stdout).skills[0]).toMatchObject({
+                        error: { code: "remove_failed" },
+                        kind: "local",
+                    });
+                    await expect(skillStat).resolves.toBeDefined();
+                }
+                else {
+                    await expect(skillStat).rejects.toMatchObject({ code: "ENOENT" });
+                }
+            }
+            finally {
+                await chmod(hermesSkillsDirectory, 0o755);
+                await sandbox.cleanup();
+            }
+        });
+    }
+
     test("local skill uninstall with --agent removes it", async () => {
         const sandbox = await createCliSandbox();
 

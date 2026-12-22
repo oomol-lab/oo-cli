@@ -34,7 +34,7 @@ export interface ManagedSkillHostInstallation extends ManagedSkillHost {
     sharedSkillDirectoryPath?: string;
 }
 
-const sharedSkillHostAgentName = "universal" satisfies BundledSkillAgentName;
+export const sharedSkillHostAgentName = "universal" satisfies BundledSkillAgentName;
 
 /**
  * Lists the hosts skills can be published into. A host that cannot be inspected

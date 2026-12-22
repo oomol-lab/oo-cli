@@ -7,7 +7,11 @@ import { basename, dirname, join, relative } from "node:path";
 import process from "node:process";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUIDv7 } from "bun";
-import { publishBundledSkillInstallation, removePath } from "./bundled-skill-filesystem.ts";
+import {
+    publishBundledSkillInstallation,
+    removePath,
+    removeSymbolicLink,
+} from "./bundled-skill-filesystem.ts";
 import {
     resolveAvailableManagedSkillHosts,
     resolveManagedSkillHostInstallations,
@@ -291,7 +295,7 @@ async function linkMissingSkillDirectory(
         return true;
     }
 
-    await removePath(linkPath);
+    await removeSymbolicLink(linkPath);
 
     return false;
 }
