@@ -1,7 +1,6 @@
-import type { CompileSpawnResult } from "./npm-packages.ts";
-import { chmod, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 
 import { version as openFlowVersion } from "@oomol-lab/open-flow/package.json";
 import { describe, expect, test } from "bun:test";
@@ -17,17 +16,15 @@ import {
     buildCompileDefineArgs,
     buildPlatformPackageManifest,
     buildWrapperPackageManifest,
-    compileExecutableWithTransientRetry,
 
     decodeOutput,
     getPlatformTargets,
     parseBuildTargetIds,
-    recordBytecodeOrderProfiles,
     releasePackagesDirectoryName,
-    resolveBuildTargetIdsForPreset,
     resolveCurrentPlatformTarget,
     resolvePackageVersion,
     selectPlatformTargets,
+    stagePlatformReleasePackages,
 } from "./npm-packages.ts";
 import {
     buildReleaseBundleLatestMetadata,
@@ -100,10 +97,7 @@ const reorderedBaseManifest = JSON.stringify({
     module: "index.ts",
 });
 
-const transientCompileRetryCount = 5;
-const transientCompileRetryDelayMs = 1_000;
-const compiledBinaryInstallTestTimeoutMs = 20_000;
-const bytecodeOrderProfileTestTimeoutMs = 60_000;
+const compiledBinaryInstallTestTimeoutMs = 60_000;
 const compiledBinaryInstallTest = process.platform === "win32" ? test.skip : test;
 
 describe("npm-packages", () => {
@@ -248,40 +242,6 @@ describe("npm-packages", () => {
         expect(parseBuildTargetIds("")).toBeUndefined();
     });
 
-    test("resolves platform presets without depending on shell env syntax", () => {
-        expect(resolveBuildTargetIdsForPreset("windows")).toEqual(
-            getPlatformTargets()
-                .filter(target => target.os === "win32")
-                .map(target => target.id),
-        );
-        expect(resolveBuildTargetIdsForPreset("macos")).toEqual(
-            getPlatformTargets()
-                .filter(target => target.os === "darwin")
-                .map(target => target.id),
-        );
-        expect(resolveBuildTargetIdsForPreset("linux")).toEqual(
-            getPlatformTargets()
-                .filter(target => target.os === "linux")
-                .map(target => target.id),
-        );
-    });
-
-    test("resolves the current-platform preset from the runtime", () => {
-        expect(
-            resolveBuildTargetIdsForPreset("current-platform", {
-                arch: "x64",
-                platform: "linux",
-                report: {
-                    getReport: () => ({
-                        header: {
-                            glibcVersionRuntime: "2.39",
-                        },
-                    }),
-                },
-            }),
-        ).toEqual(["linux-x64-gnu"]);
-    });
-
     test("builds define arguments for compile-time metadata", () => {
         expect(
             buildCompileDefineArgs({
@@ -302,26 +262,24 @@ describe("npm-packages", () => {
     test("builds compile command arguments with the production executable flags", () => {
         expect(
             buildCompileCommandArgs(
-                getRequiredTarget("darwin-arm64"),
                 {
                     buildTimestamp: 1_742_867_323_456,
                     gitCommit: "1234567890abcdef",
                     version: "1.2.3",
                 },
-                "dist/bin/oo",
+                join("dist", "bin", "oo"),
+                [],
             ),
         ).toEqual([
-            "bun",
-            "build",
-            "--compile",
-            "--bytecode",
+            process.execPath,
+            "compile",
+            "--aot-allow-code-from-disk",
             "--format",
             "esm",
             "--minify",
             "--no-compile-autoload-dotenv",
             "--no-compile-autoload-bunfig",
             "--asset-naming=[name]-[hash].[ext]",
-            "--target=bun-darwin-arm64",
             "--define",
             "BUILD_VERSION=\"1.2.3\"",
             "--define",
@@ -330,43 +288,19 @@ describe("npm-packages", () => {
             "GIT_COMMIT=\"1234567890abcdef\"",
             "./index.ts",
             "--outfile",
-            "dist/bin/oo",
+            join("dist", "bin", "oo"),
         ]);
     });
 
-    test("omits --target when includeTarget is false", () => {
-        const args = buildCompileCommandArgs(
-            getRequiredTarget("darwin-arm64"),
-            {
-                buildTimestamp: 1_742_867_323_456,
-                gitCommit: "1234567890abcdef",
-                version: "1.2.3",
-            },
-            "dist/bin/oo",
-            { includeTarget: false },
-        );
-        expect(args).not.toContain("--target=bun-darwin-arm64");
-        expect(args.filter(arg => arg.startsWith("--target"))).toHaveLength(0);
-    });
-
-    test("passes each bytecode order profile as its own flag after the target", () => {
-        const target = getRequiredTarget("linux-x64-gnu");
-        const args = buildCompileCommandArgs(
-            target,
-            {
-                buildTimestamp: 1_742_867_323_456,
-                gitCommit: "1234567890abcdef",
-                version: "1.2.3",
-            },
-            "dist/bin/oo",
-            { bytecodeOrderPaths: [join("profiles", "a,b.order"), join("profiles", "c.order")] },
-        );
-        const targetIndex = args.indexOf(`--target=${target.bunTarget}`);
-
-        expect(targetIndex).toBeGreaterThan(-1);
-        expect(args.slice(targetIndex + 1, targetIndex + 3)).toEqual([
-            `--bytecode-order=${join("profiles", "a,b.order")}`,
-            `--bytecode-order=${join("profiles", "c.order")}`,
+    test("separates AOT recording from ordered compilation", () => {
+        const metadata = { buildTimestamp: 123, gitCommit: "abc", version: "1.2.3" };
+        expect(buildCompileCommandArgs(metadata, "oo", "record")).toContain("--aot-record-order");
+        const profiles = ["first.order", "second.order"];
+        const args = buildCompileCommandArgs(metadata, "oo", profiles);
+        expect(args).not.toContain("--aot-record-order");
+        expect(args.filter(arg => arg.startsWith("--aot-order="))).toEqual([
+            "--aot-order=first.order",
+            "--aot-order=second.order",
         ]);
     });
 
@@ -497,41 +431,21 @@ describe("npm-packages", () => {
             const currentTarget = resolveCurrentPlatformTarget();
             const executablePath = join(
                 temporaryDirectoryPath,
+                releasePackagesDirectoryName,
+                currentTarget.id,
+                "bin",
                 currentTarget.executableFileName,
             );
             const configHomeDirectoryPath = join(temporaryDirectoryPath, "config-home");
             const homeDirectoryPath = join(temporaryDirectoryPath, "home");
 
             try {
-                await compileExecutableWithTransientRetry({
-                    outputPath: executablePath,
-                    runCompile: () =>
-                        Bun.spawnSync(
-                            buildCompileCommandArgs(
-                                currentTarget,
-                                {
-                                    buildTimestamp: 1_742_867_323_456,
-                                    gitCommit: "1234567890abcdef",
-                                    version: "1.2.3",
-                                },
-                                executablePath,
-                                // Skip `--target` so Bun reuses the running runtime
-                                // instead of downloading a baseline variant that may
-                                // not be published yet (e.g. on canary).
-                                { includeTarget: false },
-                            ),
-                            {
-                                cwd: rootDirectoryPath,
-                                stderr: "pipe",
-                                stdin: "ignore",
-                                stdout: "pipe",
-                            },
-                        ),
+                await stagePlatformReleasePackages({
+                    outDir: temporaryDirectoryPath,
+                    selection: "current-platform",
+                    releaseVersion: "1.2.3",
                 });
-
-                if (process.platform !== "win32") {
-                    await chmod(executablePath, 0o755);
-                }
+                expect(await readdir(join(temporaryDirectoryPath, releasePackagesDirectoryName))).toEqual([currentTarget.id]);
 
                 await Promise.all([
                     mkdir(configHomeDirectoryPath, { recursive: true }),
@@ -562,6 +476,22 @@ describe("npm-packages", () => {
                         args[0] === "--version" ? openFlowVersion : "oo flow",
                     );
                 }
+
+                await Bun.write(join(temporaryDirectoryPath, "entry.js"), [
+                    "export const commandArtifactVersion = 2;",
+                    "export function runOpenFlowCommand() { console.log('external-flow'); return 0; }",
+                ].join("\n"));
+                const externalFlow = Bun.spawnSync([executablePath, "flow", "--help"], {
+                    env: {
+                        ...process.env,
+                        HOME: homeDirectoryPath,
+                        XDG_CONFIG_HOME: configHomeDirectoryPath,
+                        OO_OPEN_FLOW_COMMAND_DIR: temporaryDirectoryPath,
+                        OO_TELEMETRY_DISABLED: "1",
+                    },
+                });
+                expect(externalFlow.exitCode).toBe(0);
+                expect(decodeOutput(externalFlow.stdout).trim()).toBe("external-flow");
 
                 const installResult = Bun.spawnSync(
                     [executablePath, "skills", "add"],
@@ -604,147 +534,6 @@ describe("npm-packages", () => {
         },
         compiledBinaryInstallTestTimeoutMs,
     );
-
-    compiledBinaryInstallTest(
-        "records bytecode order profiles that a profiled build accepts",
-        async () => {
-            const rootDirectoryPath = process.cwd();
-            const temporaryDirectoryPath = await createTemporaryDirectory(
-                "oo-bytecode-order",
-            );
-            const buildMetadata = {
-                buildTimestamp: 1_742_867_323_456,
-                gitCommit: "1234567890abcdef",
-                version: "1.2.3",
-            };
-            const currentTarget = resolveCurrentPlatformTarget();
-            const executablePath = join(
-                temporaryDirectoryPath,
-                currentTarget.executableFileName,
-            );
-
-            try {
-                // Relative, as the release build passes it (`dist/...`): the
-                // profiled runs use a different working directory.
-                const orderPaths = await recordBytecodeOrderProfiles({
-                    buildMetadata,
-                    profileDir: relative(
-                        process.cwd(),
-                        join(temporaryDirectoryPath, "profile"),
-                    ),
-                    rootDir: rootDirectoryPath,
-                });
-
-                expect(orderPaths).toHaveLength(3);
-
-                for (const orderPath of orderPaths) {
-                    expect((await readFile(orderPath)).byteLength).toBeGreaterThan(0);
-                }
-
-                await compileExecutableWithTransientRetry({
-                    outputPath: executablePath,
-                    runCompile: () =>
-                        Bun.spawnSync(
-                            buildCompileCommandArgs(currentTarget, buildMetadata, executablePath, {
-                                bytecodeOrderPaths: orderPaths,
-                                includeTarget: false,
-                            }),
-                            {
-                                cwd: rootDirectoryPath,
-                                stderr: "pipe",
-                                stdin: "ignore",
-                                stdout: "pipe",
-                            },
-                        ),
-                });
-                await chmod(executablePath, 0o755);
-
-                const versionResult = Bun.spawnSync([executablePath, "--version"], {
-                    env: {
-                        ...process.env,
-                        HOME: join(temporaryDirectoryPath, "home"),
-                        OO_SKILLS_SYNC_DISABLED: "1",
-                        OO_TELEMETRY_DISABLED: "1",
-                        XDG_CONFIG_HOME: join(temporaryDirectoryPath, "config"),
-                        XDG_STATE_HOME: join(temporaryDirectoryPath, "state"),
-                    },
-                    stderr: "pipe",
-                    stdin: "ignore",
-                    stdout: "pipe",
-                });
-
-                expect(versionResult.exitCode).toBe(0);
-                expect(decodeOutput(versionResult.stdout)).toContain("1.2.3");
-            }
-            finally {
-                await rm(temporaryDirectoryPath, { force: true, recursive: true });
-            }
-        },
-        bytecodeOrderProfileTestTimeoutMs,
-    );
-
-    test("retries transient Bun baseline extraction failures before succeeding", async () => {
-        let attemptCount = 0;
-        let cleanupCount = 0;
-        let sleepCount = 0;
-
-        await compileExecutableWithTransientRetry({
-            outputPath: "ignored-output",
-            runCompile: () => {
-                attemptCount += 1;
-
-                if (attemptCount < transientCompileRetryCount) {
-                    return createCompileSpawnResult({
-                        errorOutput: [
-                            "error: Failed to extract executable for 'bun-windows-aarch64-v1.3.13'.",
-                            "The download may be incomplete.",
-                        ].join(" "),
-                    });
-                }
-
-                return createCompileSpawnResult({});
-            },
-            removeOutput: async () => {
-                cleanupCount += 1;
-            },
-            retryCount: transientCompileRetryCount,
-            retryDelayMs: transientCompileRetryDelayMs,
-            sleep: async () => {
-                sleepCount += 1;
-            },
-        });
-
-        expect(attemptCount).toBe(transientCompileRetryCount);
-        expect(cleanupCount).toBe(transientCompileRetryCount - 1);
-        expect(sleepCount).toBe(transientCompileRetryCount - 1);
-    });
-
-    test("does not retry non-transient compile failures", async () => {
-        let attemptCount = 0;
-        let cleanupCount = 0;
-
-        await expect(
-            compileExecutableWithTransientRetry({
-                outputPath: "ignored-output",
-                runCompile: () => {
-                    attemptCount += 1;
-
-                    return createCompileSpawnResult({
-                        errorOutput: "error: Could not resolve './missing-entry.ts'.",
-                    });
-                },
-                removeOutput: async () => {
-                    cleanupCount += 1;
-                },
-                retryCount: transientCompileRetryCount,
-                retryDelayMs: transientCompileRetryDelayMs,
-                sleep: async () => undefined,
-            }),
-        ).rejects.toThrow("Could not resolve './missing-entry.ts'.");
-
-        expect(attemptCount).toBe(1);
-        expect(cleanupCount).toBe(0);
-    });
 
     test("rejects unsupported build targets", () => {
         expect(() => selectPlatformTargets(["unknown-target"])).toThrow(
@@ -848,14 +637,4 @@ async function writeStagedPlatformPackageFixture(options: {
             target.executableFileName,
         ),
     ]);
-}
-
-function createCompileSpawnResult(options: {
-    errorOutput?: string;
-    exitCode?: number;
-}): CompileSpawnResult {
-    return {
-        exitCode: options.exitCode ?? (options.errorOutput === undefined ? 0 : 1),
-        stderr: new TextEncoder().encode(options.errorOutput ?? ""),
-    };
 }

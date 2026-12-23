@@ -1,9 +1,6 @@
 import process from "node:process";
 
-import {
-    resolveBuildTargetIdsForSelection,
-    stagePlatformReleasePackages,
-} from "./npm-packages.ts";
+import { stagePlatformReleasePackages } from "./npm-packages.ts";
 
 export function resolveBuildReleaseVersionFromEnvironment(
     environment: NodeJS.ProcessEnv,
@@ -20,7 +17,7 @@ export async function main(
         packageManifestPath: environment.PACKAGE_JSON_PATH,
         releaseVersion: resolveBuildReleaseVersionFromEnvironment(environment),
         rootDir: process.cwd(),
-        targetIds: resolveBuildTargetIdsForSelection(args[0]),
+        selection: args[0],
     });
 }
 

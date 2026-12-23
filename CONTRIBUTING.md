@@ -41,25 +41,21 @@ bun run test
 
 ## Local Package Builds
 
-Use the build scripts when you need to verify the npm distribution artifacts
-locally.
+Run `bun run build:current-platform` to stage the native AOT package in
+`dist/release-packages/`. Bun 1.5 compiles for the running OS, CPU and Linux
+libc only. Use the matching environment for each release target, including
+Intel and Apple Silicon Macs. The Linux build records startup profiles for
+`config list`, `--version` and `--help` and applies them with `--aot-order`.
 
-- `bun run build:current-platform`: stages only the package for the current
-  machine into `dist/release-packages/`
-- `bun run build:windows-x64`: stages only the Windows x64 package into
-  `dist/release-packages/`
-- `bun run build:windows-arm64`: stages only the Windows arm64 package into
-  `dist/release-packages/`
-- `bun run build:macos`: stages only the macOS packages into
-  `dist/release-packages/`
-- `bun run build:linux`: stages only the Linux packages into
-  `dist/release-packages/`
-- `BUILD_DIST_DIR=/tmp/oo-dist bun run build:linux`: writes staged packages to
-  a custom output directory
-- `BUILD_VERSION=1.2.3 bun run build:windows-arm64`: overrides the version used
-  in generated package manifests without editing `package.json`
+- `bun run build:macos` and `bun run build:linux` build the current architecture
+  on the named OS.
+- `bun run build:windows-x64` and `bun run build:windows-arm64` require the
+  corresponding Windows architecture.
+- `BUILD_DIST_DIR=/tmp/oo-dist bun run build:current-platform` selects a custom
+  output directory.
+- `BUILD_VERSION=1.2.3 bun run build:current-platform` overrides the version
+  in generated package manifests without editing `package.json`.
 
-The platform-specific build scripts only write staged package directories.
 Release assembly remains an internal CI step that consumes those staged
 artifacts later in the publish workflow.
 

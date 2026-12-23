@@ -55,28 +55,31 @@ jobs:
 
   build-platform-packages:
     needs: compute-version
-    name: Build ${{ matrix.platform_name }} packages
+    name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runs_on }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform_name: Linux
+          - target: linux-x64-gnu
             runs_on: blacksmith-4vcpu-ubuntu-2404
-            artifact_name: release-packages-linux
-            build_script: build:linux
-          - platform_name: macOS
+            baseline: bun-linux-x64-baseline
+          - target: linux-arm64-gnu
+            runs_on: ubuntu-24.04-arm
+          - target: linux-x64-musl
+            runs_on: blacksmith-4vcpu-ubuntu-2404
+            baseline: bun-linux-x64-musl-baseline
+          - target: linux-arm64-musl
+            runs_on: ubuntu-24.04-arm
+          - target: darwin-arm64
             runs_on: blacksmith-6vcpu-macos-latest
-            artifact_name: release-packages-macos
-            build_script: build:macos
-          - platform_name: Win32 x64
+          - target: darwin-x64
+            runs_on: macos-26-intel
+          - target: win32-x64
             runs_on: windows-2025
-            artifact_name: release-packages-win32-x64
-            build_script: build:windows-x64
-          - platform_name: Win32 ARM64
+            baseline: bun-windows-x64-baseline
+          - target: win32-arm64
             runs_on: windows-11-arm
-            artifact_name: release-packages-win32-arm64
-            build_script: build:windows-arm64
     env:
       RELEASE_VERSION: ${{ needs.compute-version.outputs.version }}
 
@@ -88,17 +91,34 @@ jobs:
           persist-credentials: false
 
       - name: Setup Bun
+        if: ${{ !matrix.baseline && !endsWith(matrix.target, '-musl') }}
         uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version-file: .bun-version
 
+      # Native AOT embeds the compiler's runtime. Keep x64 baseline compatibility.
+      - name: Install baseline Bun
+        if: matrix.baseline
+        shell: bash
+        env:
+          BASELINE: ${{ matrix.baseline }}
+        run: |
+          version=$(tr -d '[:space:]' < .bun-version)
+          mkdir -p "$RUNNER_TEMP/compiler"
+          cd "$RUNNER_TEMP/compiler"
+          archive=$(npm pack --silent --ignore-scripts "@oven/$BASELINE@$version")
+          tar -xzf "$archive"
+          echo "$RUNNER_TEMP/compiler/package/bin" >> "$GITHUB_PATH"
+
       - name: Configure Bun install cache directory
+        if: ${{ !endsWith(matrix.target, '-musl') }}
         shell: bash
         run: |
           # Keep BUN_INSTALL_CACHE_DIR explicit for all platforms so actions/cache restores Bun's install cache before `bun install`; it also works around a Bun Windows x64 install-cache bug fixed upstream in oven-sh/bun#28339.
           echo "BUN_INSTALL_CACHE_DIR=${{ github.workspace }}/.bun-install-cache" >> "$GITHUB_ENV"
 
       - name: Cache Bun install dependencies
+        if: ${{ !endsWith(matrix.target, '-musl') }}
         uses: actions/cache@v6
         with:
           path: .bun-install-cache
@@ -107,15 +127,40 @@ jobs:
             bun-install-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install
+        if: ${{ !endsWith(matrix.target, '-musl') }}
         run: bun install --frozen-lockfile
 
-      - name: Stage platform packages
-        run: bun run "${{ matrix.build_script }}"
+      - name: Stage native package
+        if: ${{ !endsWith(matrix.target, '-musl') }}
+        shell: bash
+        run: |
+          bun run contrib/ci/build-platform-npm-packages.ts ${{ matrix.target }}
+          OO_TELEMETRY_DISABLED=1 OO_SKILLS_SYNC_DISABLED=1 dist/release-packages/${{ matrix.target }}/bin/oo --version
+
+      - name: Stage musl package in Alpine
+        if: endsWith(matrix.target, '-musl')
+        shell: bash
+        env:
+          BASELINE: ${{ matrix.baseline }}
+        run: |
+          mounts=()
+          if [[ -n "$BASELINE" ]]; then
+            mounts+=(-v "$RUNNER_TEMP/compiler/package/bin/bun:/usr/local/bin/bun:ro")
+          fi
+          docker run --rm "${mounts[@]}" -v "$PWD:/workspace" -w /workspace \
+            -e RELEASE_VERSION -e TARGET=${{ matrix.target }} \
+            "oven/bun:$(cat .bun-version)-alpine" sh -ec '
+              apk add --no-cache git
+              git config --global --add safe.directory /workspace
+              bun install --frozen-lockfile
+              bun run contrib/ci/build-platform-npm-packages.ts "$TARGET"
+              OO_TELEMETRY_DISABLED=1 OO_SKILLS_SYNC_DISABLED=1 "dist/release-packages/$TARGET/bin/oo" --version
+            '
 
       - name: Upload platform packages
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: ${{ matrix.artifact_name }}
+          name: release-packages-${{ matrix.target }}
           path: dist/release-packages/*
           if-no-files-found: error
 

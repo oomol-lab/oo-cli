@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
@@ -18,7 +18,6 @@ interface PackageManifest {
 }
 
 interface PlatformTarget {
-    bunTarget: string;
     cpu: string;
     executableFileName: string;
     id: string;
@@ -44,15 +43,6 @@ interface CompileBuildMetadata {
     gitCommit: string;
     version: string;
 }
-
-export const buildTargetPresets = [
-    "current-platform",
-    "linux",
-    "macos",
-    "windows",
-] as const;
-
-export type BuildTargetPreset = (typeof buildTargetPresets)[number];
 
 const wrapperFiles = [
     "bin/oo.cjs",
@@ -94,31 +84,13 @@ const platformTargets = platformTargetsData as PlatformTarget[];
 const compileAssetNamingPattern = "[name]-[hash].[ext]";
 export const releasePackagesDirectoryName = "release-packages";
 const wrapperPackageDirectoryName = "wrapper";
-// Invocations recorded for `--bytecode-order`, most common first. Bun places
-// the bytecode they load at the front of the executable so startup reads and
-// decodes less of it; the profile applies to every `--target`.
-const bytecodeOrderProfileArgs = [
+// Bun prioritizes the first AOT order profile.
+const aotOrderProfileArgs = [
     ["config", "list"],
     ["--version"],
     ["--help"],
 ] as const;
-const bytecodeOrderProfileTimeoutMs = 30_000;
-const transientCompileRetryCount = 5;
-const transientCompileRetryDelayMs = 1_000;
-const bunBaselineExtractionErrorFragments = [
-    "Failed to extract executable for 'bun-",
-    "The download may be incomplete.",
-] as const;
-const buildTargetPresetPlatforms = {
-    linux: "linux",
-    macos: "darwin",
-    windows: "win32",
-} as const satisfies Record<Exclude<BuildTargetPreset, "current-platform">, NodeJS.Platform>;
-
-export interface CompileSpawnResult {
-    exitCode: number;
-    stderr: ArrayBufferView | SharedArrayBuffer | ArrayBuffer;
-}
+const aotOrderProfileTimeoutMs = 30_000;
 
 export function getPlatformTargets(): readonly PlatformTarget[] {
     return [...platformTargets];
@@ -198,107 +170,82 @@ export async function stagePlatformReleasePackages(options: {
     packageManifestPath?: string;
     rootDir?: string;
     releaseVersion?: string;
-    targetIds?: readonly string[];
+    selection: string | undefined;
 }): Promise<void> {
+    const target = resolveNativeBuildTarget(options.selection);
     const releaseBuildOptions = await resolveReleaseBuildOptions(options);
-    const selectedTargets = selectPlatformTargets(options.targetIds);
     const compileBuildMetadata = resolveCompileBuildMetadata(
         releaseBuildOptions.rootDir,
         releaseBuildOptions.releaseVersion,
     );
 
     rmSync(releaseBuildOptions.stagingDir, { force: true, recursive: true });
-    mkdirSync(releaseBuildOptions.stagingDir, { recursive: true });
 
-    const profileDir = join(releaseBuildOptions.stagingDir, ".bytecode-order");
-    const bytecodeOrderPaths = await recordBytecodeOrderProfiles({
-        buildMetadata: compileBuildMetadata,
-        profileDir,
-        rootDir: releaseBuildOptions.rootDir,
-    });
-
-    for (const target of selectedTargets) {
-        await stagePlatformPackage({
-            bytecodeOrderPaths,
-            packageManifestContent: releaseBuildOptions.packageManifestContent,
-            releaseVersion: releaseBuildOptions.releaseVersion,
-            rootDir: releaseBuildOptions.rootDir,
-            stagingDir: releaseBuildOptions.stagingDir,
+    const packageDir = join(releaseBuildOptions.stagingDir, target.id);
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(
+        join(packageDir, "package.json"),
+        buildPlatformPackageManifest(
+            releaseBuildOptions.packageManifestContent,
+            releaseBuildOptions.releaseVersion,
             target,
-            buildMetadata: compileBuildMetadata,
-        });
+        ),
+    );
+    copyReadme(releaseBuildOptions.rootDir, packageDir);
+    const profileDir = join(releaseBuildOptions.stagingDir, ".aot-order");
+    try {
+        const profiles = target.os === "linux"
+            ? recordAotOrderProfiles(releaseBuildOptions.rootDir, compileBuildMetadata, profileDir, target.executableFileName)
+            : [];
+        compileExecutable(
+            releaseBuildOptions.rootDir,
+            compileBuildMetadata,
+            join(packageDir, "bin", target.executableFileName),
+            profiles,
+        );
     }
-
-    rmSync(profileDir, { force: true, recursive: true });
+    finally {
+        rmSync(profileDir, { force: true, recursive: true });
+    }
 }
 
-/**
- * Compiles an executable for the running platform, runs the profiled
- * invocations in an isolated home directory, and returns the recorded
- * `--bytecode-order` profile paths, most common invocation first.
- */
-export async function recordBytecodeOrderProfiles(options: {
-    buildMetadata: CompileBuildMetadata;
-    profileDir: string;
-    rootDir: string;
-}): Promise<string[]> {
+function recordAotOrderProfiles(
+    rootDir: string,
+    buildMetadata: CompileBuildMetadata,
+    directory: string,
+    executableFileName: string,
+): string[] {
     // Absolute because the profiled runs use the home directory as their
     // working directory, which a relative `dist/...` path would miss.
-    const profileDir = resolve(options.profileDir);
-    const executablePath = join(
-        profileDir,
-        resolveCurrentPlatformTarget().executableFileName,
-    );
+    const profileDir = resolve(directory);
+    const executablePath = join(profileDir, executableFileName);
     const homeDirectoryPath = join(profileDir, "home");
-
-    rmSync(profileDir, { force: true, recursive: true });
     mkdirSync(homeDirectoryPath, { recursive: true });
-    await compileExecutableWithTransientRetry({
-        outputPath: executablePath,
-        runCompile: () =>
-            Bun.spawnSync(
-                buildCompileCommandArgs(
-                    resolveCurrentPlatformTarget(),
-                    options.buildMetadata,
-                    executablePath,
-                    { includeTarget: false },
-                ),
-                {
-                    cwd: options.rootDir,
-                    stderr: "pipe",
-                    stdin: "ignore",
-                    stdout: "pipe",
-                },
-            ),
-    });
-
-    if (process.platform !== "win32") {
-        chmodSync(executablePath, 0o755);
-    }
+    compileExecutable(rootDir, buildMetadata, executablePath, "record");
 
     // An unrecorded first run performs one-time setup (bundled skills, device
     // id), so the recorded runs follow the steady-state startup path.
-    runBytecodeOrderProfileInvocation(executablePath, ["--version"], homeDirectoryPath);
+    runAotOrderProfileInvocation(executablePath, ["--version"], homeDirectoryPath);
 
-    return bytecodeOrderProfileArgs.map((args, index) => {
+    return aotOrderProfileArgs.map((args, index) => {
         const orderPath = join(profileDir, `profile-${index}.order`);
 
-        runBytecodeOrderProfileInvocation(
+        runAotOrderProfileInvocation(
             executablePath,
             args,
             homeDirectoryPath,
             orderPath,
         );
 
-        if (!existsSync(orderPath)) {
-            throw new Error(`Bun did not write a bytecode order profile for "oo ${args.join(" ")}".`);
+        if (statSync(orderPath).size === 0) {
+            throw new Error(`Bun did not write an AOT order profile for "oo ${args.join(" ")}".`);
         }
 
         return orderPath;
     });
 }
 
-function runBytecodeOrderProfileInvocation(
+function runAotOrderProfileInvocation(
     executablePath: string,
     args: readonly string[],
     homeDirectoryPath: string,
@@ -316,18 +263,19 @@ function runBytecodeOrderProfileInvocation(
             XDG_CONFIG_HOME: join(homeDirectoryPath, "config"),
             XDG_DATA_HOME: join(homeDirectoryPath, "data"),
             XDG_STATE_HOME: join(homeDirectoryPath, "state"),
-            ...(orderPath === undefined ? {} : { BUN_BYTECODE_ORDER_OUT: orderPath }),
+            BUN_AOT_ORDER_OUT: orderPath,
+            OO_TELEMETRY_DISABLED: "1",
         },
         stderr: "pipe",
         stdin: "ignore",
         stdout: "pipe",
-        timeout: bytecodeOrderProfileTimeoutMs,
+        timeout: aotOrderProfileTimeoutMs,
     });
 
     if (result.exitCode !== 0) {
         throw new Error(
             [
-                `Failed to run "oo ${args.join(" ")}" for the bytecode order profile.`,
+                `Failed to run "oo ${args.join(" ")}" for the AOT order profile.`,
                 decodeOutput(result.stderr),
             ].join("\n"),
         );
@@ -458,40 +406,20 @@ export function parseBuildTargetIds(rawTargetIds: string): readonly string[] | u
         .filter(targetId => targetId !== "");
 }
 
-export function resolveBuildTargetIdsForPreset(
-    preset: BuildTargetPreset,
+export function resolveNativeBuildTarget(
+    selection: string | undefined,
     runtime: RuntimeLike = process,
-): readonly string[] {
-    if (preset === "current-platform") {
-        return [resolveCurrentPlatformTarget(runtime).id];
-    }
-
-    const platform = buildTargetPresetPlatforms[preset];
-
-    return platformTargets
-        .filter(target => target.os === platform)
-        .map(target => target.id);
-}
-
-export function resolveBuildTargetIdsForSelection(
-    value: string | undefined,
-    runtime: RuntimeLike = process,
-): readonly string[] {
-    if (value === undefined) {
+): PlatformTarget {
+    if (!selection) {
         throw new Error("Build target selection is required.");
     }
 
-    if (isBuildTargetPreset(value)) {
-        return resolveBuildTargetIdsForPreset(value, runtime);
+    const target = resolveCurrentPlatformTarget(runtime);
+    const platform = target.os === "darwin" ? "macos" : target.os;
+    if (selection !== "current-platform" && selection !== target.id && selection !== platform) {
+        throw new Error(`Bun AOT requires a native build for ${selection}. Current target: ${target.id}.`);
     }
-
-    selectPlatformTargets([value]);
-
-    return [value];
-}
-
-function isBuildTargetPreset(value: string): value is BuildTargetPreset {
-    return (buildTargetPresets as readonly string[]).includes(value);
+    return target;
 }
 
 function serializeManifest(packageManifest: Record<string, unknown>): string {
@@ -527,36 +455,6 @@ function orderManifestFields(packageManifest: Record<string, unknown>): Record<s
 function preparePackageDirectory(packageDir: string): void {
     rmSync(packageDir, { force: true, recursive: true });
     mkdirSync(packageDir, { recursive: true });
-}
-
-async function stagePlatformPackage(options: {
-    bytecodeOrderPaths: readonly string[];
-    packageManifestContent: string;
-    releaseVersion: string;
-    rootDir: string;
-    stagingDir: string;
-    target: PlatformTarget;
-    buildMetadata: CompileBuildMetadata;
-}): Promise<void> {
-    const packageDir = join(options.stagingDir, options.target.id);
-
-    preparePackageDirectory(packageDir);
-    writeFileSync(
-        join(packageDir, "package.json"),
-        buildPlatformPackageManifest(
-            options.packageManifestContent,
-            options.releaseVersion,
-            options.target,
-        ),
-    );
-    copyReadme(options.rootDir, packageDir);
-    await compilePlatformBinary(
-        options.rootDir,
-        packageDir,
-        options.target,
-        options.buildMetadata,
-        options.bytecodeOrderPaths,
-    );
 }
 
 function stageWrapperPackage(options: {
@@ -616,93 +514,43 @@ function clearReleaseOutputDirectory(outDir: string, stagingDir: string): void {
     }
 }
 
-async function compilePlatformBinary(
+function compileExecutable(
     rootDir: string,
-    packageDir: string,
-    target: PlatformTarget,
     buildMetadata: CompileBuildMetadata,
-    bytecodeOrderPaths: readonly string[],
-): Promise<void> {
-    const outputPath = join(packageDir, "bin", target.executableFileName);
-    await compileExecutableWithTransientRetry({
-        outputPath,
-        runCompile: () =>
-            Bun.spawnSync(
-                buildCompileCommandArgs(target, buildMetadata, outputPath, {
-                    bytecodeOrderPaths,
-                }),
-                {
-                    cwd: rootDir,
-                    stderr: "pipe",
-                    stdin: "ignore",
-                    stdout: "pipe",
-                },
-            ),
+    outputPath: string,
+    order: "record" | readonly string[],
+): void {
+    const result = Bun.spawnSync(buildCompileCommandArgs(buildMetadata, outputPath, order), {
+        cwd: rootDir,
+        stderr: "pipe",
+        stdin: "ignore",
+        stdout: "pipe",
     });
-
-    if (target.os !== "win32") {
+    if (result.exitCode !== 0) {
+        throw new Error(`Bun AOT compilation failed for ${outputPath}: ${decodeOutput(result.stderr)}`);
+    }
+    if (process.platform !== "win32") {
         chmodSync(outputPath, 0o755);
     }
 }
 
-export async function compileExecutableWithTransientRetry(options: {
-    outputPath: string;
-    removeOutput?: (outputPath: string) => void | Promise<void>;
-    retryCount?: number;
-    retryDelayMs?: number;
-    runCompile: () => CompileSpawnResult;
-    sleep?: (delayMs: number) => unknown | Promise<unknown>;
-}): Promise<void> {
-    const removeOutput = options.removeOutput ?? (outputPath => rmSync(outputPath, { force: true }));
-    const retryCount = options.retryCount ?? transientCompileRetryCount;
-    const retryDelayMs = options.retryDelayMs ?? transientCompileRetryDelayMs;
-    const sleep = options.sleep ?? Bun.sleep;
-
-    for (let attempt = 1; attempt <= retryCount; attempt += 1) {
-        const compileResult = options.runCompile();
-
-        if (compileResult.exitCode === 0) {
-            return;
-        }
-
-        const errorOutput = decodeOutput(compileResult.stderr);
-        if (
-            !isTransientBunBaselineExtractionFailure(errorOutput)
-            || attempt === retryCount
-        ) {
-            throw new Error(errorOutput);
-        }
-
-        await removeOutput(options.outputPath);
-        await sleep(retryDelayMs);
-    }
-}
-
 export function buildCompileCommandArgs(
-    target: PlatformTarget,
     buildMetadata: CompileBuildMetadata,
     outputPath: string,
-    options?: {
-        bytecodeOrderPaths?: readonly string[];
-        includeTarget?: boolean;
-    },
+    order: "record" | readonly string[],
 ): string[] {
-    const includeTarget = options?.includeTarget ?? true;
     // Keep embedded asset filenames unique across bundled skills.
     return [
-        "bun",
-        "build",
-        "--compile",
-        "--bytecode",
+        process.execPath,
+        "compile",
+        "--aot-allow-code-from-disk",
         "--format",
         "esm",
         "--minify",
         "--no-compile-autoload-dotenv",
         "--no-compile-autoload-bunfig",
         `--asset-naming=${compileAssetNamingPattern}`,
-        ...(includeTarget ? [`--target=${target.bunTarget}`] : []),
-        // Repeated rather than comma-joined so paths may contain commas.
-        ...(options?.bytecodeOrderPaths ?? []).map(path => `--bytecode-order=${path}`),
+        ...(order === "record" ? ["--aot-record-order"] : order.map(path => `--aot-order=${path}`)),
         ...buildCompileDefineArgs(buildMetadata),
         "./index.ts",
         "--outfile",
@@ -804,12 +652,6 @@ export function decodeOutput(
         : new Uint8Array(output);
 
     return new TextDecoder().decode(bytes);
-}
-
-function isTransientBunBaselineExtractionFailure(errorOutput: string): boolean {
-    return bunBaselineExtractionErrorFragments.every(fragment =>
-        errorOutput.includes(fragment),
-    );
 }
 
 function resolveCompileBuildMetadata(
