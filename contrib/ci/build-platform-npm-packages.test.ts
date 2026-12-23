@@ -1,27 +1,27 @@
 import { describe, expect, test } from "bun:test";
 
 import { resolveBuildReleaseVersionFromEnvironment } from "./build-platform-npm-packages.ts";
-import { resolveBuildTargetIdsForSelection } from "./npm-packages.ts";
+import { resolveNativeBuildTarget } from "./npm-packages.ts";
 
 describe("build-platform-npm-packages", () => {
-    test("resolves platform presets to all matching build targets", () => {
-        expect(resolveBuildTargetIdsForSelection("windows")).toEqual([
-            "win32-arm64",
-            "win32-x64",
-        ]);
+    test("keeps both native macOS architectures", () => {
+        for (const arch of ["arm64", "x64"]) {
+            const runtime = { arch, platform: "darwin" };
+            expect(resolveNativeBuildTarget("macos", runtime).id).toBe(`darwin-${arch}`);
+            expect(resolveNativeBuildTarget(`darwin-${arch}`, runtime).id).toBe(`darwin-${arch}`);
+        }
     });
 
-    test("resolves explicit build targets without expanding other architectures", () => {
-        expect(resolveBuildTargetIdsForSelection("win32-x64")).toEqual([
-            "win32-x64",
-        ]);
-        expect(resolveBuildTargetIdsForSelection("win32-arm64")).toEqual([
-            "win32-arm64",
-        ]);
+    test("rejects cross compilation before staging any package", () => {
+        const runtime = { arch: "x64", platform: "linux" };
+        expect(resolveNativeBuildTarget("linux", runtime).id).toBe("linux-x64-musl");
+        for (const selection of ["linux-x64-gnu", "linux-arm64-musl", "macos", "win32-x64"]) {
+            expect(() => resolveNativeBuildTarget(selection, runtime)).toThrow("requires a native build");
+        }
     });
 
     test("rejects an empty build target selection", () => {
-        expect(() => resolveBuildTargetIdsForSelection(undefined)).toThrow(
+        expect(() => resolveNativeBuildTarget(undefined)).toThrow(
             "Build target selection is required.",
         );
     });
